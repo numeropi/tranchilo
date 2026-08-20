@@ -131,7 +131,39 @@ _CONFIG_FILE = os.path.join(_CONFIG_DIR, "settings.ini")
 DEFAULT_SETTINGS = {
     "crop_subdir": False,
     "compress": "preserve",
+    "split_fill_color": "#ffffff",
+    "split_ask_fill": True,
 }
+
+
+def parse_hex_color(value):
+    """Parse '#rrggbb' or 'rrggbb' into an (r, g, b) tuple."""
+    s = (value or "").strip().lstrip("#")
+    if len(s) != 6:
+        return (255, 255, 255)
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return (255, 255, 255)
+
+
+def format_hex_color(r, g, b):
+    return "#%02x%02x%02x" % (
+        clamp(int(r), 0, 255), clamp(int(g), 0, 255), clamp(int(b), 0, 255))
+
+
+def color_for_image_mode(rgb, mode):
+    """Adapt an (r, g, b) fill color to a PIL image mode."""
+    r, g, b = rgb
+    if mode == "RGB":
+        return (r, g, b)
+    if mode == "RGBA":
+        return (r, g, b, 255)
+    if mode == "L":
+        return int(round(0.299 * r + 0.587 * g + 0.114 * b))
+    if mode == "LA":
+        return (int(round(0.299 * r + 0.587 * g + 0.114 * b)), 255)
+    return 0
 
 
 def load_settings():
@@ -149,6 +181,13 @@ def load_settings():
             compress = cp.get("cropgui", "compress", fallback=settings["compress"])
             if compress in dict(COMPRESS_MODES):
                 settings["compress"] = compress
+            color = cp.get(
+                "cropgui", "split_fill_color",
+                fallback=settings["split_fill_color"])
+            settings["split_fill_color"] = format_hex_color(*parse_hex_color(color))
+            settings["split_ask_fill"] = cp.getboolean(
+                "cropgui", "split_ask_fill",
+                fallback=settings["split_ask_fill"])
     except Exception:
         pass
     return settings
@@ -161,6 +200,10 @@ def save_settings(settings):
     cp["cropgui"] = {
         "crop_subdir": "true" if settings.get("crop_subdir") else "false",
         "compress": settings.get("compress", DEFAULT_SETTINGS["compress"]),
+        "split_fill_color": format_hex_color(
+            *parse_hex_color(settings.get(
+                "split_fill_color", DEFAULT_SETTINGS["split_fill_color"]))),
+        "split_ask_fill": "true" if settings.get("split_ask_fill", True) else "false",
     }
     os.makedirs(_CONFIG_DIR, exist_ok=True)
     with open(_CONFIG_FILE, "w") as f:
@@ -192,8 +235,8 @@ ncpus = ncpus()
 CropRequest = namedtuple(
     "CropRequest",
     ["image", "image_name", "corners", "rotation", "target", "split",
-     "split_points"],
-    defaults=(False, DEFAULT_SPLIT_POINTS),
+     "split_points", "split_fill", "split_fill_color"],
+    defaults=(False, DEFAULT_SPLIT_POINTS, True, "#ffffff"),
 )
 
 
@@ -284,52 +327,65 @@ class CropTask(object):
                 stderr=subprocess.DEVNULL,
             )
             if task.split:
-                self.split_cropped(target, image, task.split_points)
+                self.split_cropped(
+                    target, image, task.split_points,
+                    split_fill=task.split_fill,
+                    split_fill_color=task.split_fill_color)
             else:
                 self.log.log(_("Cropped to %s") % shortname)
 
-    def _split_fill(self, mode):
-        if mode == 'RGBA':
-            return (255, 255, 255, 255)
-        if mode == 'RGB':
-            return (255, 255, 255)
-        if mode == 'L':
-            return 255
-        if mode == 'LA':
-            return (255, 255)
-        return 0
+    def _split_polygon_side(self, cropped, polygon, fill_rgb, empty=False):
+        """Return one side of a split as a full-size rectangular image.
 
-    def _split_polygon_side(self, cropped, polygon):
-        """Return the image side defined by polygon, cropped to its bbox."""
+        With empty=False, missing pixels use fill_rgb.
+        With empty=True, missing pixels are transparent (RGBA).
+        """
         mask = Image.new('1', cropped.size, 0)
         ImageDraw.Draw(mask).polygon(polygon, fill=1)
-        fill = self._split_fill(cropped.mode)
+        if mask.getbbox() is None:
+            return None
+        if empty:
+            src = cropped if cropped.mode == 'RGBA' else cropped.convert('RGBA')
+            side = Image.new('RGBA', cropped.size, (0, 0, 0, 0))
+            side.paste(src, mask=mask)
+            return side
+        fill = color_for_image_mode(fill_rgb, cropped.mode)
         side = Image.new(cropped.mode, cropped.size, fill)
         side.paste(cropped, mask=mask)
-        bbox = mask.getbbox()
-        if bbox is None:
-            return None
-        return side.crop(bbox)
+        return side
 
     def _save_split_image(self, image, path, source):
         ext = os.path.splitext(path)[1].lower()
         kwargs = {}
+        if image.mode == 'RGBA' and ext in ('.jpg', '.jpeg'):
+            # Transparency cannot be stored in JPEG; write PNG instead.
+            path = os.path.splitext(path)[0] + '.png'
+            ext = '.png'
         if ext in ('.jpg', '.jpeg'):
             kwargs['quality'] = 95
             if 'exif' in getattr(source, 'info', {}):
                 kwargs['exif'] = source.info['exif']
+            if image.mode not in ('RGB', 'L'):
+                image = image.convert('RGB')
+        elif ext == '.png':
+            kwargs['optimize'] = True
         image.save(path, **kwargs)
         subprocess.call(
             ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", path],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        return path
 
-    def split_cropped(self, target, source_image, split_points=None):
+    def split_cropped(self, target, source_image, split_points=None,
+                      split_fill=True, split_fill_color="#ffffff"):
         """Split a cropped image into left (-A) and right (-B), then remove target.
 
         split_points is a sequence of (x, y) fractions of width/height (0..1),
         ordered top-to-bottom, defining the cut polyline.
+        For non-vertical cuts, missing areas are filled with split_fill_color
+        (or left transparent when split_fill is False) so each side stays
+        rectangular at the full crop size.
         """
         try:
             cropped = Image.open(target)
@@ -357,6 +413,7 @@ class CropTask(object):
         xs = [p[0] for p in pts]
         vertical = max(xs) - min(xs) <= 1
         mid = (min(xs) + max(xs)) // 2
+        fill_rgb = parse_hex_color(split_fill_color)
 
         # Fast lossless path only for a vertical cut (jpegtran / convert crop).
         if vertical:
@@ -395,16 +452,19 @@ class CropTask(object):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+            out_a, out_b = target_a, target_b
         else:
             left = self._split_polygon_side(
-                cropped, [(0, 0)] + pts + [(0, y1)])
+                cropped, [(0, 0)] + pts + [(0, y1)],
+                fill_rgb, empty=not split_fill)
             right = self._split_polygon_side(
-                cropped, pts + [(width - 1, y1), (width - 1, 0)])
+                cropped, pts + [(width - 1, y1), (width - 1, 0)],
+                fill_rgb, empty=not split_fill)
             if left is None or right is None:
                 self.log.log(_("Split failed: empty region after diagonal cut"))
                 return
-            self._save_split_image(left, target_a, cropped)
-            self._save_split_image(right, target_b, cropped)
+            out_a = self._save_split_image(left, target_a, cropped)
+            out_b = self._save_split_image(right, target_b, cropped)
 
         try:
             os.remove(target)
@@ -413,7 +473,7 @@ class CropTask(object):
 
         self.log.log(
             _("Cropped and split to %s and %s")
-            % (os.path.basename(target_a), os.path.basename(target_b))
+            % (os.path.basename(out_a), os.path.basename(out_b))
         )
 
 class DragManagerBase(object):

@@ -571,17 +571,105 @@ class App:
         hint.get_style_context().add_class("dim-label")
         box.pack_start(hint, False, False, 0)
 
+        split_sep = gtk.Separator(orientation=gtk.Orientation.HORIZONTAL)
+        box.pack_start(split_sep, False, False, 4)
+
+        color_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        color_label = gtk.Label(label=_("Split fill color (non-vertical):"))
+        color_label.set_xalign(0)
+        color_btn = gtk.ColorButton()
+        rgba = gdk.RGBA()
+        rgba.parse(self.settings.get(
+            "split_fill_color", DEFAULT_SETTINGS["split_fill_color"]))
+        color_btn.set_rgba(rgba)
+        color_btn.set_title(_("Split fill color"))
+        color_box.pack_start(color_label, False, False, 0)
+        color_box.pack_start(color_btn, False, False, 0)
+        box.pack_start(color_box, False, False, 0)
+
+        ask_fill_check = gtk.CheckButton.new_with_label(
+            _("Ask whether to fill or leave empty for non-vertical splits")
+        )
+        ask_fill_check.set_active(self.settings.get("split_ask_fill", True))
+        box.pack_start(ask_fill_check, False, False, 0)
+
+        split_hint = gtk.Label(
+            label=_("When the split line is not vertical, missing areas are "
+                    "filled so each half stays rectangular. Leave empty uses "
+                    "transparency (PNG). If asking is off, fill is always used.")
+        )
+        split_hint.set_line_wrap(True)
+        split_hint.set_xalign(0)
+        split_hint.get_style_context().add_class("dim-label")
+        box.pack_start(split_hint, False, False, 0)
+
         dialog.show_all()
         response = dialog.run()
         if response == gtk.ResponseType.OK:
             self.settings["crop_subdir"] = crop_check.get_active()
             active = compress_combo.get_active_id() or "preserve"
             self.settings["compress"] = active
+            rgba = color_btn.get_rgba()
+            self.settings["split_fill_color"] = format_hex_color(
+                round(rgba.red * 255),
+                round(rgba.green * 255),
+                round(rgba.blue * 255),
+            )
+            self.settings["split_ask_fill"] = ask_fill_check.get_active()
             self.crop_subdir = self.settings["crop_subdir"]
             self.task.compress_mode = self.settings["compress"]
             save_settings(self.settings)
             self.log(_("Settings saved"))
         dialog.destroy()
+
+    def ask_split_fill(self):
+        """Ask whether to fill missing areas for a non-vertical split.
+
+        Returns True (fill), False (leave empty), or None (cancel).
+        """
+        dialog = gtk.MessageDialog(
+            transient_for=self['window1'],
+            modal=True,
+            destroy_with_parent=True,
+            message_type=gtk.MessageType.QUESTION,
+            buttons=gtk.ButtonsType.NONE,
+            text=_("Non-vertical split"),
+        )
+        dialog.format_secondary_text(
+            _("Fill the missing areas with the configured color so each half "
+              "stays rectangular, or leave them empty (transparent)?")
+        )
+        dialog.add_button(_("Leave empty"), 1)
+        dialog.add_button(_("Fill"), 2)
+        dialog.add_button(_("_Cancel"), gtk.ResponseType.CANCEL)
+        dialog.set_default_response(2)
+        response = dialog.run()
+        dialog.destroy()
+        if response == 2:
+            return True
+        if response == 1:
+            return False
+        return None
+
+    def split_is_vertical(self, split_points, corners):
+        """True if the split polyline is effectively a vertical cut."""
+        t, l, r, b = corners
+        width = max(r - l, 1)
+        xs = [clamp(float(x), 0.0, 1.0) * width for x, _y in split_points]
+        return max(xs) - min(xs) <= 1.0
+
+    def resolve_split_fill(self, do_split, split_points, corners):
+        """Return (split_fill, split_fill_color) or None if the user cancels."""
+        color = self.settings.get(
+            "split_fill_color", DEFAULT_SETTINGS["split_fill_color"])
+        if not do_split or self.split_is_vertical(split_points, corners):
+            return True, color
+        if self.settings.get("split_ask_fill", True):
+            choice = self.ask_split_fill()
+            if choice is None:
+                return None
+            return choice, color
+        return True, color
 
     def log(self, msg):
         s = self['statusbar1']
@@ -709,15 +797,26 @@ class App:
                 if not target:
                     self.log("Skipped %s" % os.path.basename(image_name))
                     continue # user hit "cancel" on save dialog
+                split_points = tuple(
+                    (float(x), float(y)) for x, y in drag.split_points)
+                corners = drag.get_corners()
+                do_split = bool(drag.split_mode)
+                fill_choice = self.resolve_split_fill(
+                    do_split, split_points, corners)
+                if fill_choice is None:
+                    self.log("Skipped %s" % os.path.basename(image_name))
+                    continue
+                split_fill, split_fill_color = fill_choice
                 task.add(CropRequest(
                     image=image,
                     image_name=image_name,
-                    corners=drag.get_corners(),
+                    corners=corners,
                     rotation=drag.rotation,
                     target=target,
-                    split=bool(drag.split_mode),
-                    split_points=tuple(
-                        (float(x), float(y)) for x, y in drag.split_points),
+                    split=do_split,
+                    split_points=split_points,
+                    split_fill=split_fill,
+                    split_fill_color=split_fill_color,
                 ))
                 cropped_any_image = True
             if v == -1: break # user closed app
