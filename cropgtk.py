@@ -29,9 +29,18 @@ import filechooser
 from gi.repository import GdkPixbuf as GdkPixbuf
 
 import argparse
+import datetime
 import signal
+import subprocess
 import sys
 import traceback
+import webbrowser
+
+APP_NAME = "CropGTK"
+APP_GITHUB_URL = "https://github.com/jepler/cropgui"
+APP_AUTHORS = [
+    "Jeff Epler <jepler@unpythonic.net>",
+]
 
 # otherwise, on hardy the user is shown spurious "[application] closed
 # unexpectedly" messages but denied the ability to actually "report [the]
@@ -162,9 +171,13 @@ class DragManager(DragManagerBase):
 
     def on_split_toggled(self, btn):
         self.split_mode = btn.get_active()
+        label = _("Crop&Split") if self.split_mode else _("Crop")
         crop_btn = self.g['toolbutton1']
         if crop_btn is not None:
-            crop_btn.set_label(_("Crop&Split") if self.split_mode else _("Crop"))
+            crop_btn.set_label(label)
+        crop_menu = self.g['menuitem_crop']
+        if crop_menu is not None:
+            self.g._set_menu_item_label(crop_menu, label)
         if self.image is not None:
             self.render()
 
@@ -403,6 +416,7 @@ class App:
         #self.glade = gtk.glade.XML(gladefile)
         self.drag = DragManager(self)
         self.setup_open_control()
+        self.setup_menu()
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
@@ -427,6 +441,69 @@ class App:
         self._open_mode = 0
         self._open_changed_id = combo.connect("changed", self.on_open_mode_changed)
         combo.connect("notify::popup-shown", self.on_open_popup_shown)
+
+    def setup_menu(self):
+        """Connect menubar actions and attach icons before each item label."""
+        icons = (
+            ('menuitem_open_file', 'document-open'),
+            ('menuitem_open_dir', 'folder-open'),
+            ('menuitem_crop', 'edit-cut'),
+            ('menuitem_rotate_left', 'object-rotate-left'),
+            ('menuitem_rotate_right', 'object-rotate-right'),
+            ('menuitem_preferences', 'preferences-system'),
+            ('menuitem_zoom_in', 'zoom-in'),
+            ('menuitem_zoom_out', 'zoom-out'),
+            ('menuitem_about', 'help-about'),
+            ('menuitem_contribute', 'emblem-shared'),
+        )
+        for name, icon_name in icons:
+            item = self[name]
+            if item is None:
+                continue
+            label = item.get_label() or ""
+            old = item.get_child()
+            if old is not None:
+                item.remove(old)
+            box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
+            img = gtk.Image.new_from_icon_name(icon_name, gtk.IconSize.MENU)
+            box.pack_start(img, False, False, 0)
+            lbl = gtk.AccelLabel(label=label)
+            lbl.set_use_underline(True)
+            lbl.set_xalign(0.0)
+            lbl.set_accel_widget(item)
+            box.pack_start(lbl, True, True, 0)
+            item.add(box)
+            box.show_all()
+
+        connections = (
+            ('menuitem_open_file', self.drag.request_open),
+            ('menuitem_open_dir', self.drag.request_open_dir),
+            ('menuitem_crop', self.drag.done),
+            ('menuitem_rotate_left', self.drag.ccw),
+            ('menuitem_rotate_right', self.drag.cw),
+            ('menuitem_preferences', self.show_settings),
+            ('menuitem_zoom_in', lambda *a: self.drag.zoom("in")),
+            ('menuitem_zoom_out', lambda *a: self.drag.zoom("out")),
+            ('menuitem_about', self.show_about),
+            ('menuitem_contribute', self.open_contribute),
+        )
+        for name, handler in connections:
+            item = self[name]
+            if item is not None:
+                item.connect('activate', handler)
+
+    def _set_menu_item_label(self, item, text):
+        """Update label text for a menu item that has an icon+label box."""
+        if item is None:
+            return
+        child = item.get_child()
+        if isinstance(child, gtk.Box):
+            for w in child.get_children():
+                if isinstance(w, gtk.Label):
+                    w.set_text(text)
+                    w.set_use_underline(True)
+                    return
+        item.set_label(text)
 
     def on_open_popup_shown(self, combo, _pspec):
         # Clear selection while the menu is open so choosing the same
@@ -514,13 +591,80 @@ class App:
         drag = self.drag
         zoom_in = self['toolbutton_zoom_in']
         zoom_out = self['toolbutton_zoom_out']
+        menu_zoom_in = self['menuitem_zoom_in']
+        menu_zoom_out = self['menuitem_zoom_out']
         has_image = drag.image is not None
         scale = getattr(drag, 'scale', 1) or 1
         fit = getattr(drag, 'fit_scale', scale) or scale
+        can_zoom_in = has_image and scale > 1
+        can_zoom_out = has_image and scale < fit
         if zoom_in is not None:
-            zoom_in.set_sensitive(has_image and scale > 1)
+            zoom_in.set_sensitive(can_zoom_in)
         if zoom_out is not None:
-            zoom_out.set_sensitive(has_image and scale < fit)
+            zoom_out.set_sensitive(can_zoom_out)
+        if menu_zoom_in is not None:
+            menu_zoom_in.set_sensitive(can_zoom_in)
+        if menu_zoom_out is not None:
+            menu_zoom_out.set_sensitive(can_zoom_out)
+
+    def _app_version(self):
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        try:
+            return subprocess.check_output(
+                ['git', 'describe', '--tags', '--always'],
+                cwd=app_dir, stderr=subprocess.DEVNULL, text=True,
+            ).strip().lstrip('v')
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        changelog = os.path.join(app_dir, 'debian', 'changelog')
+        try:
+            with open(changelog, 'r', encoding='utf-8') as f:
+                line = f.readline()
+            # Format: package (version) ...
+            start = line.find('(')
+            end = line.find(')', start + 1)
+            if start >= 0 and end > start:
+                return line[start + 1:end]
+        except OSError:
+            pass
+        return "unknown"
+
+    def _last_mod_date(self):
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        try:
+            return subprocess.check_output(
+                ['git', 'log', '-1', '--format=%ad', '--date=short'],
+                cwd=app_dir, stderr=subprocess.DEVNULL, text=True,
+            ).strip()
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        try:
+            ts = os.path.getmtime(os.path.join(app_dir, 'cropgtk.py'))
+            return datetime.date.fromtimestamp(ts).isoformat()
+        except OSError:
+            return "unknown"
+
+    def show_about(self, *args):
+        dialog = gtk.AboutDialog(transient_for=self['window1'], modal=True)
+        dialog.set_program_name(APP_NAME)
+        dialog.set_version(self._app_version())
+        dialog.set_comments(
+            _("Lossless JPEG cropping front-end\n"
+              "Last modified: %s") % self._last_mod_date()
+        )
+        dialog.set_website(APP_GITHUB_URL)
+        dialog.set_website_label(APP_GITHUB_URL)
+        dialog.set_authors(APP_AUTHORS)
+        dialog.set_license_type(gtk.License.GPL_2_0)
+        logo = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "cropgui.png")
+        if os.path.isfile(logo):
+            dialog.set_logo(GdkPixbuf.Pixbuf.new_from_file(logo))
+        dialog.run()
+        dialog.destroy()
+
+    def open_contribute(self, *args):
+        webbrowser.open(APP_GITHUB_URL)
 
     def show_settings(self, *args):
         dialog = gtk.Dialog(
@@ -574,6 +718,12 @@ class App:
         split_sep = gtk.Separator(orientation=gtk.Orientation.HORIZONTAL)
         box.pack_start(split_sep, False, False, 4)
 
+        fill_check = gtk.CheckButton.new_with_label(
+            _("Fill missing areas if split line is not vertical")
+        )
+        fill_check.set_active(self.settings.get("split_fill_missing", True))
+        box.pack_start(fill_check, False, False, 0)
+
         color_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
         color_label = gtk.Label(label=_("Split fill color (non-vertical):"))
         color_label.set_xalign(0)
@@ -587,16 +737,10 @@ class App:
         color_box.pack_start(color_btn, False, False, 0)
         box.pack_start(color_box, False, False, 0)
 
-        ask_fill_check = gtk.CheckButton.new_with_label(
-            _("Ask whether to fill or leave empty for non-vertical splits")
-        )
-        ask_fill_check.set_active(self.settings.get("split_ask_fill", True))
-        box.pack_start(ask_fill_check, False, False, 0)
-
         split_hint = gtk.Label(
-            label=_("When the split line is not vertical, missing areas are "
-                    "filled so each half stays rectangular. Leave empty uses "
-                    "transparency (PNG). If asking is off, fill is always used.")
+            label=_("When enabled, missing areas are filled with the color "
+                    "above so each half stays rectangular. When disabled, "
+                    "missing areas stay transparent (PNG).")
         )
         split_hint.set_line_wrap(True)
         split_hint.set_xalign(0)
@@ -609,67 +753,33 @@ class App:
             self.settings["crop_subdir"] = crop_check.get_active()
             active = compress_combo.get_active_id() or "preserve"
             self.settings["compress"] = active
+            self.settings["split_fill_missing"] = fill_check.get_active()
             rgba = color_btn.get_rgba()
             self.settings["split_fill_color"] = format_hex_color(
                 round(rgba.red * 255),
                 round(rgba.green * 255),
                 round(rgba.blue * 255),
             )
-            self.settings["split_ask_fill"] = ask_fill_check.get_active()
             self.crop_subdir = self.settings["crop_subdir"]
             self.task.compress_mode = self.settings["compress"]
             save_settings(self.settings)
             self.log(_("Settings saved"))
         dialog.destroy()
 
-    def ask_split_fill(self):
-        """Ask whether to fill missing areas for a non-vertical split.
-
-        Returns True (fill), False (leave empty), or None (cancel).
-        """
-        dialog = gtk.MessageDialog(
-            transient_for=self['window1'],
-            modal=True,
-            destroy_with_parent=True,
-            message_type=gtk.MessageType.QUESTION,
-            buttons=gtk.ButtonsType.NONE,
-            text=_("Non-vertical split"),
-        )
-        dialog.format_secondary_text(
-            _("Fill the missing areas with the configured color so each half "
-              "stays rectangular, or leave them empty (transparent)?")
-        )
-        dialog.add_button(_("Leave empty"), 1)
-        dialog.add_button(_("Fill"), 2)
-        dialog.add_button(_("_Cancel"), gtk.ResponseType.CANCEL)
-        dialog.set_default_response(2)
-        response = dialog.run()
-        dialog.destroy()
-        if response == 2:
-            return True
-        if response == 1:
-            return False
-        return None
-
     def split_is_vertical(self, split_points, corners):
         """True if the split polyline is effectively a vertical cut."""
-        t, l, r, b = corners
+        _t, l, r, _b = corners
         width = max(r - l, 1)
         xs = [clamp(float(x), 0.0, 1.0) * width for x, _y in split_points]
         return max(xs) - min(xs) <= 1.0
 
     def resolve_split_fill(self, do_split, split_points, corners):
-        """Return (split_fill, split_fill_color) or None if the user cancels."""
+        """Return (split_fill, split_fill_color) for a CropRequest."""
         color = self.settings.get(
             "split_fill_color", DEFAULT_SETTINGS["split_fill_color"])
         if not do_split or self.split_is_vertical(split_points, corners):
             return True, color
-        if self.settings.get("split_ask_fill", True):
-            choice = self.ask_split_fill()
-            if choice is None:
-                return None
-            return choice, color
-        return True, color
+        return bool(self.settings.get("split_fill_missing", True)), color
 
     def log(self, msg):
         s = self['statusbar1']
@@ -803,9 +913,6 @@ class App:
                 do_split = bool(drag.split_mode)
                 fill_choice = self.resolve_split_fill(
                     do_split, split_points, corners)
-                if fill_choice is None:
-                    self.log("Skipped %s" % os.path.basename(image_name))
-                    continue
                 split_fill, split_fill_color = fill_choice
                 task.add(CropRequest(
                     image=image,

@@ -132,7 +132,7 @@ DEFAULT_SETTINGS = {
     "crop_subdir": False,
     "compress": "preserve",
     "split_fill_color": "#ffffff",
-    "split_ask_fill": True,
+    "split_fill_missing": True,
 }
 
 
@@ -185,9 +185,13 @@ def load_settings():
                 "cropgui", "split_fill_color",
                 fallback=settings["split_fill_color"])
             settings["split_fill_color"] = format_hex_color(*parse_hex_color(color))
-            settings["split_ask_fill"] = cp.getboolean(
-                "cropgui", "split_ask_fill",
-                fallback=settings["split_ask_fill"])
+            if cp.has_option("cropgui", "split_fill_missing"):
+                settings["split_fill_missing"] = cp.getboolean(
+                    "cropgui", "split_fill_missing",
+                    fallback=settings["split_fill_missing"])
+            elif cp.has_option("cropgui", "split_ask_fill"):
+                # Older builds stored "ask"; treat as fill-enabled default.
+                settings["split_fill_missing"] = True
     except Exception:
         pass
     return settings
@@ -203,7 +207,8 @@ def save_settings(settings):
         "split_fill_color": format_hex_color(
             *parse_hex_color(settings.get(
                 "split_fill_color", DEFAULT_SETTINGS["split_fill_color"]))),
-        "split_ask_fill": "true" if settings.get("split_ask_fill", True) else "false",
+        "split_fill_missing": "true" if settings.get(
+            "split_fill_missing", True) else "false",
     }
     os.makedirs(_CONFIG_DIR, exist_ok=True)
     with open(_CONFIG_FILE, "w") as f:
