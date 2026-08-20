@@ -981,9 +981,14 @@ class App:
                 drag.copy_of_original = image.copy()   # Needed by zoom()
                 drag.round_x, drag.round_y = image_round(image)
                 drag.w, drag.h = image.size
-                scale = 1
-                scale = max (scale, nextPowerOf2((drag.w-1)/(max_w+1)))
-                scale = max (scale, nextPowerOf2((drag.h-1)/(max_h+1)))
+                prev_scale = getattr(drag, 'scale', None)
+                fit_scale = 1
+                fit_scale = max(fit_scale, nextPowerOf2((drag.w-1)/(max_w+1)))
+                fit_scale = max(fit_scale, nextPowerOf2((drag.h-1)/(max_h+1)))
+                if prev_scale is not None:
+                    scale = max(1, min(int(prev_scale), fit_scale))
+                else:
+                    scale = fit_scale
                 thumbnail = image.copy()
                 thumbnail.thumbnail((drag.w//scale, drag.h//scale))
             except (IOError,) as detail:
@@ -1010,7 +1015,7 @@ class App:
                     drag.rotate_ccw()
             # Keep previous crop box for the next image; split was reset in set_image.
             drag.restore_prev_crop()
-            drag.fit_scale = scale
+            drag.fit_scale = fit_scale
             drag.scale = scale
             self.update_zoom_buttons()
 
