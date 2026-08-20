@@ -197,6 +197,8 @@ class DragManager(DragManagerBase):
         self.picking_fill_color = False
         self.g.log(_("Split fill colour for this image: %s")
                    % self.split_fill_color_override)
+        if hasattr(self.g, 'update_split_fill_bar'):
+            self.g.update_split_fill_bar()
         i = self.g['image1']
         if i:
             pointer = get_pointer(i)
@@ -286,6 +288,8 @@ class DragManager(DragManagerBase):
             box = self.g['eventbox1']
             if box is not None:
                 box.set_tooltip_text(None)
+        if hasattr(self.g, 'update_split_fill_bar'):
+            self.g.update_split_fill_bar()
         if self.image is not None:
             self.render()
 
@@ -477,6 +481,8 @@ class DragManager(DragManagerBase):
             i.set_from_pixbuf(pixbuf)
             if details is not None:
                 details.hide()
+            if hasattr(g, 'update_split_fill_bar'):
+                g.update_split_fill_bar()
 
         else:
             rendered = self.rendered()
@@ -502,6 +508,8 @@ class DragManager(DragManagerBase):
             g['pos_ratio'].set_text(self.describe_ratio())
             if details is not None:
                 details.show()
+            if hasattr(g, 'update_split_fill_bar'):
+                g.update_split_fill_bar()
 
         i.set_from_pixbuf(pixbuf)
 
@@ -542,6 +550,7 @@ class App:
         self.drag = DragManager(self)
         self.setup_open_control()
         self.setup_menu()
+        self.setup_split_fill_bar()
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
@@ -572,6 +581,121 @@ class App:
         self._open_mode = 0
         self._open_changed_id = combo.connect("changed", self.on_open_mode_changed)
         combo.connect("notify::popup-shown", self.on_open_popup_shown)
+
+    def setup_split_fill_bar(self):
+        """Put split fill options to the left of the crop details row."""
+        table = self['table1']
+        vbox = self['vbox1']
+        if table is None or vbox is None:
+            self.split_fill_bar = None
+            return
+
+        self.split_fill_check = gtk.CheckButton.new_with_label(
+            _("Fill missing areas if split line is not vertical")
+        )
+        self.split_fill_check.set_active(
+            self.settings.get("split_fill_missing", True))
+        self.split_fill_check.connect(
+            "toggled", self.on_split_fill_check_toggled)
+
+        color_label = gtk.Label(label=_("Split fill color:"))
+        color_label.set_xalign(0)
+        self.split_fill_color_btn = gtk.ColorButton()
+        self.split_fill_color_btn.set_title(_("Split fill color"))
+        self._sync_split_fill_color_button()
+        self.split_fill_color_btn.connect(
+            "color-set", self.on_split_fill_color_set)
+
+        self.split_fill_bar = gtk.Box(
+            orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        self.split_fill_bar.set_margin_start(4)
+        self.split_fill_bar.set_valign(gtk.Align.CENTER)
+        self.split_fill_bar.pack_start(self.split_fill_check, False, False, 0)
+        self.split_fill_bar.pack_start(color_label, False, False, 0)
+        self.split_fill_bar.pack_start(
+            self.split_fill_color_btn, False, False, 0)
+        self.split_fill_bar.set_no_show_all(True)
+        self.split_fill_bar.hide()
+
+        details_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=16)
+        details_row.set_margin_start(4)
+        details_row.set_margin_end(4)
+        try:
+            table_idx = list(vbox.get_children()).index(table)
+        except ValueError:
+            table_idx = -1
+        vbox.remove(table)
+        details_row.pack_start(self.split_fill_bar, False, False, 0)
+        details_row.pack_start(table, True, True, 0)
+        vbox.pack_start(details_row, False, True, 4)
+        if table_idx >= 0:
+            vbox.reorder_child(details_row, table_idx)
+        details_row.show()
+        # table1 visibility is still controlled by do_render.
+        self.details_row = details_row
+
+    def _sync_split_fill_color_button(self):
+        if not getattr(self, 'split_fill_color_btn', None):
+            return
+        color = (
+            getattr(self.drag, 'split_fill_color_override', None)
+            or self.settings.get(
+                "split_fill_color", DEFAULT_SETTINGS["split_fill_color"])
+        )
+        rgba = gdk.RGBA()
+        rgba.parse(color)
+        self.split_fill_color_btn.set_rgba(rgba)
+
+    def update_split_fill_bar(self):
+        """Show fill options left of details when split has intermediate vertices."""
+        bar = getattr(self, 'split_fill_bar', None)
+        if bar is None:
+            return
+        drag = self.drag
+        show = (
+            drag.image is not None
+            and drag.split_mode
+            and len(drag.split_points) > 2
+        )
+        if show:
+            # Avoid feedback loops while syncing from settings/override.
+            self.split_fill_check.handler_block_by_func(
+                self.on_split_fill_check_toggled)
+            try:
+                self.split_fill_check.set_active(
+                    self.settings.get("split_fill_missing", True))
+            finally:
+                self.split_fill_check.handler_unblock_by_func(
+                    self.on_split_fill_check_toggled)
+            self._sync_split_fill_color_button()
+            bar.show()
+            details_row = getattr(self, 'details_row', None)
+            if details_row is not None:
+                details_row.show()
+        else:
+            bar.hide()
+            # Keep the details row if crop coords are visible.
+            table = self['table1']
+            details_row = getattr(self, 'details_row', None)
+            if details_row is not None and table is not None and not table.get_visible():
+                details_row.hide()
+            elif details_row is not None and table is not None and table.get_visible():
+                details_row.show()
+
+    def on_split_fill_check_toggled(self, btn):
+        self.settings["split_fill_missing"] = btn.get_active()
+        save_settings(self.settings)
+
+    def on_split_fill_color_set(self, btn):
+        rgba = btn.get_rgba()
+        self.settings["split_fill_color"] = format_hex_color(
+            round(rgba.red * 255),
+            round(rgba.green * 255),
+            round(rgba.blue * 255),
+        )
+        # Prefer the chosen colour over any eyedropper override.
+        self.drag.split_fill_color_override = None
+        save_settings(self.settings)
 
     def setup_menu(self):
         """Connect menubar actions and attach icons before each item label."""
@@ -958,6 +1082,7 @@ class App:
             self.crop_subdir = self.settings["crop_subdir"]
             self.task.compress_mode = self.settings["compress"]
             save_settings(self.settings)
+            self.update_split_fill_bar()
             self.log(_("Settings saved"))
         dialog.destroy()
 
