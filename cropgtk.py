@@ -622,9 +622,9 @@ class App:
         self.split_fill_color_label.set_xalign(0)
         self.split_fill_color_btn = gtk.ColorButton()
         self.split_fill_color_btn.set_title(_("Split fill color"))
-        self._sync_split_fill_color_button()
         self.split_fill_color_btn.connect(
             "color-set", self.on_split_fill_color_set)
+        self._sync_split_fill_color_button()
 
         self.split_fill_bar = gtk.Box(
             orientation=gtk.Orientation.HORIZONTAL, spacing=8)
