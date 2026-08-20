@@ -38,8 +38,10 @@ def _(s): return s  # TODO: i18n
     DRAG_TL, DRAG_T, DRAG_TR,
     DRAG_L,  DRAG_C, DRAG_R,
     DRAG_BL, DRAG_B, DRAG_BR,
-    DRAG_SPLIT_T, DRAG_SPLIT_B,
-) = list(range(12))
+    DRAG_SPLIT,
+) = list(range(11))
+
+DEFAULT_SPLIT_POINTS = ((0.5, 0.0), (0.5, 1.0))
 
 
 POPULAR_FORMATS = ((1, 1), (4, 3), (3, 2), (16, 9))
@@ -190,8 +192,8 @@ ncpus = ncpus()
 CropRequest = namedtuple(
     "CropRequest",
     ["image", "image_name", "corners", "rotation", "target", "split",
-     "split_top", "split_bottom"],
-    defaults=(False, 0.5, 0.5),
+     "split_points"],
+    defaults=(False, DEFAULT_SPLIT_POINTS),
 )
 
 
@@ -282,8 +284,7 @@ class CropTask(object):
                 stderr=subprocess.DEVNULL,
             )
             if task.split:
-                self.split_cropped(
-                    target, image, task.split_top, task.split_bottom)
+                self.split_cropped(target, image, task.split_points)
             else:
                 self.log.log(_("Cropped to %s") % shortname)
 
@@ -324,11 +325,11 @@ class CropTask(object):
             stderr=subprocess.DEVNULL,
         )
 
-    def split_cropped(self, target, source_image, split_top=0.5, split_bottom=0.5):
+    def split_cropped(self, target, source_image, split_points=None):
         """Split a cropped image into left (-A) and right (-B), then remove target.
 
-        split_top / split_bottom are horizontal positions as fractions of width
-        (0..1) at the top and bottom edges; they may differ for a diagonal cut.
+        split_points is a sequence of (x, y) fractions of width/height (0..1),
+        ordered top-to-bottom, defining the cut polyline.
         """
         try:
             cropped = Image.open(target)
@@ -336,16 +337,26 @@ class CropTask(object):
             self.log.log(_("Split failed: could not open %s: %s") % (target, detail))
             return
 
+        if not split_points:
+            split_points = DEFAULT_SPLIT_POINTS
+
         width, height = cropped.size
-        x_top = int(round(width * clamp(split_top, 0.0, 1.0)))
-        x_bottom = int(round(width * clamp(split_bottom, 0.0, 1.0)))
-        x_top = clamp(x_top, 0, width)
-        x_bottom = clamp(x_bottom, 0, width)
+        y1 = max(height - 1, 0)
+        pts = []
+        for xf, yf in split_points:
+            px = clamp(int(round(width * clamp(xf, 0.0, 1.0))), 0, width - 1 if width else 0)
+            py = clamp(int(round(y1 * clamp(yf, 0.0, 1.0))), 0, y1)
+            pts.append((px, py))
+        if len(pts) < 2:
+            pts = [(width // 2, 0), (width // 2, y1)]
+        pts[0] = (pts[0][0], 0)
+        pts[-1] = (pts[-1][0], y1)
 
         target_a, target_b = split_output_names(target)
         is_jpeg = cropped.format in ("JPEG", "MPO") or source_image.format in ("JPEG", "MPO")
-        vertical = abs(x_top - x_bottom) <= 1
-        mid = (x_top + x_bottom) // 2
+        xs = [p[0] for p in pts]
+        vertical = max(xs) - min(xs) <= 1
+        mid = (min(xs) + max(xs)) // 2
 
         # Fast lossless path only for a vertical cut (jpegtran / convert crop).
         if vertical:
@@ -385,11 +396,10 @@ class CropTask(object):
                     stderr=subprocess.DEVNULL,
                 )
         else:
-            y1 = height - 1
             left = self._split_polygon_side(
-                cropped, [(0, 0), (x_top, 0), (x_bottom, y1), (0, y1)])
+                cropped, [(0, 0)] + pts + [(0, y1)])
             right = self._split_polygon_side(
-                cropped, [(x_top, 0), (width - 1, 0), (width - 1, y1), (x_bottom, y1)])
+                cropped, pts + [(width - 1, y1), (width - 1, 0)])
             if left is None or right is None:
                 self.log.log(_("Split failed: empty region after diagonal cut"))
                 return
@@ -421,9 +431,10 @@ class DragManagerBase(object):
         self.prev_top = self.prev_bottom = 0
         self.prev_left = self.prev_right = 0
         self.split_mode = False
-        self.split_top = 0.5
-        self.split_bottom = 0.5
+        self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
+        self.split_drag_index = None
         self._split_handle_radius = 8
+        self._split_line_hit = 6
 
     def save_prev_crop(self):
         self.prev_w = self.w
@@ -440,9 +451,11 @@ class DragManagerBase(object):
             self.left = self.right = self.top = self.bottom = 0
             self.w = self.h = 0
             self._image = None
+            self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
         else:
             self._orig_image = image.copy()
             self._rotation = 1
+            self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
             self.image_or_rotation_changed()
 
     def apply_rotation(self, image):
@@ -591,34 +604,69 @@ class DragManagerBase(object):
             image = Image.composite(image, self.xor, mask)
 
         if self.split_mode:
-            (xt, yt), (xb, yb) = self._split_screen_ends()
+            points = self._split_screen_points()
             draw = ImageDraw.Draw(image)
             red = {'RGB': (255, 0, 0), 'RGBA': (255, 0, 0, 255)}.get(
                 image.mode, 255)
-            draw.line([xt, yt, xb, yb], fill=red, width=2)
+            if len(points) >= 2:
+                draw.line(points, fill=red, width=2)
             rad = self._split_handle_radius
-            for cx, cy in ((xt, yt), (xb, yb)):
+            for cx, cy in points:
                 draw.ellipse(
                     [cx - rad, cy - rad, cx + rad, cy + rad],
                     fill=red, outline=red)
         return image
 
-    def _split_screen_ends(self):
-        """Return ((x_top, y_top), (x_bottom, y_bottom)) in display coords."""
+    def _split_screen_points(self):
+        """Return split vertices in display coordinates, top to bottom."""
         t, l, r, b = self.get_screencorners()
         w = max(r - l, 1)
-        xt = l + int(round(w * self.split_top))
-        xb = l + int(round(w * self.split_bottom))
-        return (xt, t), (xb, b)
+        h = max(b - t, 1)
+        return [
+            (l + int(round(w * clamp(xf, 0.0, 1.0))),
+             t + int(round(h * clamp(yf, 0.0, 1.0))))
+            for xf, yf in self.split_points
+        ]
+
+    def _split_point_to_segment(self, px, py, x0, y0, x1, y1):
+        """Return (distance_sq, t) for closest point on segment to (px, py)."""
+        dx = x1 - x0
+        dy = y1 - y0
+        if dx == 0 and dy == 0:
+            return (px - x0) ** 2 + (py - y0) ** 2, 0.0
+        t = ((px - x0) * dx + (py - y0) * dy) / float(dx * dx + dy * dy)
+        t = clamp(t, 0.0, 1.0)
+        qx = x0 + t * dx
+        qy = y0 + t * dy
+        return (px - qx) ** 2 + (py - qy) ** 2, t
+
+    def _hit_split(self, x, y):
+        """Return ('vertex', i) or ('edge', i, t) or None."""
+        points = self._split_screen_points()
+        if not points:
+            return None
+        rad2 = (self._split_handle_radius + 4) ** 2
+        for i, (px, py) in enumerate(points):
+            if (x - px) ** 2 + (y - py) ** 2 <= rad2:
+                return ('vertex', i)
+        line2 = self._split_line_hit ** 2
+        best = None
+        for i in range(len(points) - 1):
+            x0, y0 = points[i]
+            x1, y1 = points[i + 1]
+            dist2, t = self._split_point_to_segment(x, y, x0, y0, x1, y1)
+            # Ignore hits too close to existing vertices (already handled).
+            if t < 0.05 or t > 0.95:
+                continue
+            if dist2 <= line2 and (best is None or dist2 < best[0]):
+                best = (dist2, i, t)
+        if best is None:
+            return None
+        return ('edge', best[1], best[2])
 
     def classify(self, x, y):
-        if self.split_mode:
-            (xt, yt), (xb, yb) = self._split_screen_ends()
-            rad2 = (self._split_handle_radius + 4) ** 2
-            if (x - xt) ** 2 + (y - yt) ** 2 <= rad2:
-                return DRAG_SPLIT_T
-            if (x - xb) ** 2 + (y - yb) ** 2 <= rad2:
-                return DRAG_SPLIT_B
+        if self.split_mode and self._hit_split(x, y) is not None:
+            return DRAG_SPLIT
 
         t, l, r, b = self.get_screencorners()
         dx = (r - l) / 4
@@ -652,8 +700,7 @@ class DragManagerBase(object):
         DRAG_T: 'top_side',
         DRAG_B: 'bottom_side',
         DRAG_C: 'fleur',
-        DRAG_SPLIT_T: 'sb_h_double_arrow',
-        DRAG_SPLIT_B: 'sb_h_double_arrow'}
+        DRAG_SPLIT: 'sb_h_double_arrow'}
 
     def drag_start(self, x, y, fixed=False):
         self.x0 = x
@@ -662,8 +709,29 @@ class DragManagerBase(object):
         self.l0 = self.left
         self.r0 = self.right
         self.b0 = self.bottom
-        self.split_top0 = self.split_top
-        self.split_bottom0 = self.split_bottom
+        self.split_drag_index = None
+        self.split_x0 = None
+
+        if self.split_mode:
+            hit = self._hit_split(x, y)
+            if hit is not None:
+                if hit[0] == 'vertex':
+                    self.split_drag_index = hit[1]
+                else:
+                    # Click on a segment: insert a new vertex and drag it.
+                    seg_i, t = hit[1], hit[2]
+                    x0, y0 = self.split_points[seg_i]
+                    x1, y1 = self.split_points[seg_i + 1]
+                    xf = x0 + t * (x1 - x0)
+                    yf = y0 + t * (y1 - y0)
+                    self.split_points.insert(seg_i + 1, [xf, yf])
+                    self.split_drag_index = seg_i + 1
+                    self.render()
+                self.split_x0 = self.split_points[self.split_drag_index][0]
+                self.state = DRAG_SPLIT
+                self.fixed_ratio = False
+                return
+
         self.state = self.classify(x, y)
         if self.state in (DRAG_TL, DRAG_TR, DRAG_BL, DRAG_BR):
             self.fixed_ratio = fixed
@@ -673,15 +741,15 @@ class DragManagerBase(object):
             self.fixed_ratio = False
 
     def drag_continue(self, x, y):
-        if self.state in (DRAG_SPLIT_T, DRAG_SPLIT_B):
+        if self.state == DRAG_SPLIT and self.split_drag_index is not None:
             _, l, r, _ = self.get_corners()
             width = float(max(r - l, 1))
             dx = (x - self.x0) * int(self.scale)
             delta = dx / width
-            if self.state == DRAG_SPLIT_T:
-                self.split_top = clamp(self.split_top0 + delta, 0.0, 1.0)
-            else:
-                self.split_bottom = clamp(self.split_bottom0 + delta, 0.0, 1.0)
+            idx = self.split_drag_index
+            yf = self.split_points[idx][1]
+            self.split_points[idx] = [
+                clamp(self.split_x0 + delta, 0.0, 1.0), yf]
             self.render()
             return
 

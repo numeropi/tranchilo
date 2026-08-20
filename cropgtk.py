@@ -138,8 +138,7 @@ class DragManager(DragManagerBase):
         DRAG_T: gdk.Cursor(gdk.CursorType.TOP_SIDE),
         DRAG_B: gdk.Cursor(gdk.CursorType.BOTTOM_SIDE),
         DRAG_C: gdk.Cursor(gdk.CursorType.FLEUR),
-        DRAG_SPLIT_T: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW),
-        DRAG_SPLIT_B: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW)}
+        DRAG_SPLIT: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW)}
 
     def idle_motion(self, x, y):
         i = self.g['image1']
@@ -411,6 +410,7 @@ class App:
         self.folderchooser = None
         self.last_dir = None
         self['window1'].set_title(_("CropGTK"))
+        self['window1'].maximize()
 
     def __getitem__(self, name):
         return self.builder.get_object(name)
@@ -716,8 +716,8 @@ class App:
                     rotation=drag.rotation,
                     target=target,
                     split=bool(drag.split_mode),
-                    split_top=drag.split_top,
-                    split_bottom=drag.split_bottom,
+                    split_points=tuple(
+                        (float(x), float(y)) for x, y in drag.split_points),
                 ))
                 cropped_any_image = True
             if v == -1: break # user closed app
