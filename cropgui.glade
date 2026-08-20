@@ -127,9 +127,25 @@
 	  <child>
 	    <object class="GtkToolButton" id="toolbutton_open">
 	      <property name="visible">True</property>
-	      <property name="label" translatable="yes">Abrir fichero</property>
+	      <property name="label" translatable="yes">Open File</property>
 	      <property name="use_underline">True</property>
               <property name="icon_name">document-open</property>
+	      <property name="visible_horizontal">True</property>
+	      <property name="visible_vertical">True</property>
+	      <property name="is_important">False</property>
+	    </object>
+	    <packing>
+	      <property name="expand">False</property>
+	      <property name="homogeneous">True</property>
+	    </packing>
+	  </child>
+
+	  <child>
+	    <object class="GtkToolButton" id="toolbutton_open_dir">
+	      <property name="visible">True</property>
+	      <property name="label" translatable="yes">Open Directory</property>
+	      <property name="use_underline">True</property>
+              <property name="icon_name">folder-open</property>
 	      <property name="visible_horizontal">True</property>
 	      <property name="visible_vertical">True</property>
 	      <property name="is_important">False</property>

@@ -80,6 +80,9 @@ class DragManager(DragManagerBase):
         open_btn = g['toolbutton_open']
         if open_btn is not None:
             open_btn.connect('clicked', self.request_open)
+        open_dir_btn = g['toolbutton_open_dir']
+        if open_dir_btn is not None:
+            open_dir_btn.connect('clicked', self.request_open_dir)
         settings_btn = g['toolbutton_settings']
         if settings_btn is not None:
             settings_btn.connect('clicked', g.show_settings)
@@ -157,6 +160,10 @@ class DragManager(DragManagerBase):
         self.result = 4
         self.loop.quit()
 
+    def request_open_dir(self, *args):
+        self.result = 5
+        self.loop.quit()
+
     def close(self, *args):
         self.result = -1
         self.loop.quit()
@@ -208,11 +215,23 @@ class DragManager(DragManagerBase):
     # TODO: should the coords be limited to [min..max] here or in set_crop? 
     def key(self, w, e):
         ctrl = bool(e.state & gdk.ModifierType.CONTROL_MASK)
+        if self.image is None:
+            if e.keyval == gdk.KEY_Escape: self.escape()
+            elif e.keyval == gdk.KEY_q or e.string == 'q': self.close()
+            elif ctrl and e.keyval in (gdk.KEY_o, gdk.KEY_O):
+                self.request_open()
+            elif ctrl and e.keyval in (gdk.KEY_d, gdk.KEY_D):
+                self.request_open_dir()
+            return True
         if e.keyval == gdk.KEY_Escape: self.escape()
         elif e.keyval == gdk.KEY_Return: self.done()
         elif e.keyval == gdk.KEY_Left: self.previous()
         elif e.keyval == gdk.KEY_Right: self.escape()
         elif ctrl and e.keyval in (gdk.KEY_c, gdk.KEY_C): self.done()
+        elif ctrl and e.keyval in (gdk.KEY_o, gdk.KEY_O):
+            self.request_open()
+        elif ctrl and e.keyval in (gdk.KEY_d, gdk.KEY_D):
+            self.request_open_dir()
         elif e.string:
             if self.round_right_and_bottom:
                 b_delta = self.round_y
@@ -335,6 +354,7 @@ class App:
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
         self.filechooser = None
+        self.folderchooser = None
         self.last_dir = None
         self['window1'].set_title(_("CropGTK"))
 
@@ -350,10 +370,45 @@ class App:
             self.last_dir = os.path.dirname(files[0])
         return list(files) if files else []
 
+    IMAGE_EXTENSIONS = (
+        '.jpg', '.jpeg', '.png', '.tif', '.tiff', '.gif',
+        '.JPG', '.JPEG', '.PNG', '.TIF', '.TIFF', '.GIF',
+    )
+
+    def choose_directory(self):
+        if self.folderchooser is None:
+            self.folderchooser = filechooser.FolderChooser(
+                _("Select directory to crop"), self['window1'])
+        folder = self.folderchooser.run(self.last_dir)
+        if not folder:
+            return []
+        self.last_dir = folder
+        names = []
+        try:
+            entries = sorted(os.listdir(folder))
+        except OSError as detail:
+            self.log(_("Could not read directory: %s") % detail)
+            return []
+        for name in entries:
+            path = os.path.join(folder, name)
+            if os.path.isfile(path) and name.endswith(self.IMAGE_EXTENSIONS):
+                names.append(path)
+        if not names:
+            self.log(_("No images found in %s") % folder)
+        return names
+
     def show_idle(self):
         self.drag.image = None
         self['window1'].set_title(_("CropGTK"))
         self.log(_("Open a file to start cropping"))
+
+    def set_image_title(self, image_name, index, total):
+        base = os.path.basename(image_name)
+        if total > 1:
+            self['window1'].set_title(
+                _("%s (%d/%d) - CropGTK") % (base, index + 1, total))
+        else:
+            self['window1'].set_title(_("%s - CropGTK") % base)
 
     def show_settings(self, *args):
         dialog = gtk.Dialog(
@@ -457,13 +512,18 @@ class App:
                         idx = len(names)
                         names.extend(new_files)
                     continue
+                if v == 5:
+                    new_files = self.choose_directory()
+                    if new_files:
+                        idx = len(names)
+                        names.extend(new_files)
+                    continue
                 continue
 
             image_name = names[idx]
             drag.save_prev_crop()
             drag.round_right_and_bottom = self.round_right_and_bottom
-            self['window1'].set_title(
-                _("%s - CropGTK") % os.path.basename(image_name))
+            self.set_image_title(image_name, idx, len(names))
             self.set_busy()
             try:
                 image = Image.open(image_name)
@@ -507,6 +567,14 @@ class App:
                     new_files = self.choose_files()
                     if new_files:
                         names[idx + 1:idx + 1] = new_files
+                        self.set_image_title(image_name, idx, len(names))
+                    v = 2
+                    continue
+                if v == 5:             # open directory
+                    new_files = self.choose_directory()
+                    if new_files:
+                        names[idx + 1:idx + 1] = new_files
+                        self.set_image_title(image_name, idx, len(names))
                     v = 2
                     continue
                 if v == 0:

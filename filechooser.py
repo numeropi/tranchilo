@@ -149,3 +149,25 @@ class DirChooser(BaseChooser):
 
     def set_current_folder(self, directory):
         self.dialog.set_current_folder(directory)
+
+class FolderChooser(BaseChooser):
+    """Select a directory whose images will be opened for cropping."""
+    mode = gtk.FileChooserAction.SELECT_FOLDER
+    buttons = (gtk.STOCK_CANCEL, gtk.ResponseType.CANCEL,
+               gtk.STOCK_OPEN, gtk.ResponseType.OK)
+
+    def __init__(self, title, parent):
+        BaseChooser.__init__(self, title, parent)
+        self.dialog.set_default_response(gtk.ResponseType.OK)
+        self.dialog.set_select_multiple(False)
+
+    def run(self, initdir=None):
+        if initdir:
+            self.dialog.set_current_folder(initdir)
+        self.dialog.show()
+        response = self.dialog.run()
+        self.dialog.hide()
+        if response == gtk.ResponseType.OK:
+            folder = self.dialog.get_filename()
+            return folder
+        return None

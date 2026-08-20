@@ -30,6 +30,26 @@ order to fit onscreen. While dragging, the cropped image boundary will snap
 to a multiple of 8 or 16 pixels; this represents the limitation that the
 upper-left corner must be at a multiple of the iMCU blocks.
 
+## Keyboard shortcuts (GTK)
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+O` | Open File |
+| `Ctrl+D` | Open Directory |
+| `Ctrl+C` / `Enter` | Crop (save) |
+| `Escape` / `Right` / `n` | Skip / next image |
+| `Left` | Previous image |
+| `s` | Save and stay on current image |
+| `q` | Quit |
+| `,` / `<` | Rotate left |
+| `.` / `>` | Rotate right |
+| `h` `j` `k` `l` | Nudge crop left / down / up / right |
+| `H` `J` `K` `L` | Resize crop edges |
+| `z` / `Z` | Zoom in / out |
+
+When more than one image is loaded, the window title shows
+`filename (current/total) - CropGTK`.
+
 ## PREREQUISITES
 
 cropgui is written in Python and requires the following packages:

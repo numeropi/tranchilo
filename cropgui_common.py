@@ -283,7 +283,7 @@ class DragManagerBase(object):
         self.left = self.right = self.top = self.bottom = 0
         self.prev_w = self.prev_h = 0
         self.prev_top = self.prev_bottom = 0
-        self.prev_left = self=prev_right = 0
+        self.prev_left = self.prev_right = 0
 
     def save_prev_crop(self):
         self.prev_w = self.w
@@ -548,6 +548,9 @@ class DragManagerBase(object):
         self.set_crop(new_top, new_left, new_right, new_bottom)
 
     def drag_end(self, x, y):
+        if not hasattr(self, 'left') or self._image is None:
+            self.state = DRAG_NONE
+            return
         self.set_crop(self.top, self.left, self.right, self.bottom)
         self.state = DRAG_NONE
 
