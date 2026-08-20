@@ -1,6 +1,6 @@
 # cropgui
 
-**New development occurs on [Codeberg](https://codeberg.org/jepler/cropgui).**
+**The development in github is old. We use [Codeberg](https://codeberg.org/jepler/cropgui) now.**
 
 A GTK (and Tk) GUI for **lossless JPEG cropping**, with optional **crop & split** for dividing an image along a custom line.
 
@@ -22,12 +22,12 @@ a Linux one. So I wrote one! It's pretty basic, but it gets the job done.
 Crop and split interface: yellow crop border, red split line with vertices
 (drag the line horizontally, click or use the context menu to add points):
 
-![CropGTK split interface](screenshots/split_interface.png)
+<img src="screenshots/split_interface.png" alt="CropGTK split interface" width="60%">
 
 After a split, two files are written (`*-A` and `*-B`). Non-vertical cuts can
 fill missing areas so each half stays rectangular:
 
-![Split output A and B](screenshots/after_split.png)
+<img src="screenshots/after_split.png" alt="Split output A and B" width="60%">
 
 ## Usage
 
@@ -36,7 +36,7 @@ browser (in the latter case, you're returned to the browser after cropping the
 selected file(s); hit 'cancel' to exit completely). The output filename is
 chosen automatically, and never overwrites the original (but it will silently
 overwrite an earlier cropped version). For example, if the input is "moon.jpg"
-then the output is "moon-cropped.jpg". With **Crop&Split** enabled, the two
+then the output is "moon-cropped.jpg". With **Split** enabled, the two
 halves are named like `moon-cropped-A.jpg` and `moon-cropped-B.jpg`.
 
 Images are automatically scaled by a power of 2 (e.g., 1/2, 1/4 or 1/8) in
