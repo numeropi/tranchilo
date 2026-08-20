@@ -42,38 +42,10 @@
 	      <property name="is_important">False</property>
 
 	      <child>
-		<object class="GtkBox" id="box_open">
+		<object class="GtkComboBoxText" id="combobox_open_mode">
 		  <property name="visible">True</property>
-		  <property name="orientation">GTK_ORIENTATION_HORIZONTAL</property>
-		  <property name="spacing">0</property>
-		  <property name="homogeneous">False</property>
-
-		  <child>
-		    <object class="GtkButton" id="button_open">
-		      <property name="visible">True</property>
-		      <property name="can_focus">True</property>
-		      <property name="label" translatable="yes">Open</property>
-		      <property name="always_show_image">True</property>
-		    </object>
-		    <packing>
-		      <property name="expand">False</property>
-		      <property name="fill">True</property>
-		      <property name="position">0</property>
-		    </packing>
-		  </child>
-
-		  <child>
-		    <object class="GtkComboBoxText" id="combobox_open_mode">
-		      <property name="visible">True</property>
-		      <property name="can_focus">False</property>
-		      <property name="active">0</property>
-		    </object>
-		    <packing>
-		      <property name="expand">False</property>
-		      <property name="fill">True</property>
-		      <property name="position">1</property>
-		    </packing>
-		  </child>
+		  <property name="can_focus">True</property>
+		  <property name="active">0</property>
 		</object>
 	      </child>
 	    </object>
@@ -281,7 +253,7 @@
 
       <child>
 	<object class="GtkTable" id="table1">
-	  <property name="visible">True</property>
+	  <property name="visible">False</property>
 <!--		  <property name="n_rows">2</property>
 	  <property name="n_columns">8</property>-->
 	  <property name="homogeneous">False</property>

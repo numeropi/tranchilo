@@ -332,17 +332,14 @@ class DragManager(DragManagerBase):
         if not i:  # app shutting down
             return
 
+        details = g['table1']
+
         if self.image is None:
             pixbuf = GdkPixbuf.Pixbuf.new_from_data('\0\0\0',
                 GdkPixbuf.Colorspace.RGB, 0, 8, 1, 1, 3)
             i.set_from_pixbuf(pixbuf)
-            g['pos_left'].set_text('---')
-            g['pos_right'].set_text('---')
-            g['pos_top'].set_text('---')
-            g['pos_bottom'].set_text('---')
-            g['pos_width'].set_text('---')
-            g['pos_height'].set_text('---')
-            g['pos_ratio'].set_text('---')
+            if details is not None:
+                details.hide()
 
         else:
             rendered = self.rendered()
@@ -366,6 +363,8 @@ class DragManager(DragManagerBase):
             g['pos_width'].set_text('%d' % (rr-ll))
             g['pos_height'].set_text('%d' % (bb-tt))
             g['pos_ratio'].set_text(self.describe_ratio())
+            if details is not None:
+                details.show()
 
         i.set_from_pixbuf(pixbuf)
 
@@ -417,33 +416,37 @@ class App:
         return self.builder.get_object(name)
 
     def setup_open_control(self):
-        """Single Open button + mode combo (Open File / Open Directory)."""
-        button = self['button_open']
+        """Toolbar combo to open files or a directory."""
         combo = self['combobox_open_mode']
-        if button is None or combo is None:
+        if combo is None:
             return
-        icon = gtk.Image.new_from_icon_name("document-open", gtk.IconSize.BUTTON)
-        button.set_image(icon)
-        button.set_always_show_image(True)
-        # Avoid duplicating items if builder is reloaded.
         if combo.get_model() is None or len(combo.get_model()) == 0:
-            combo.append_text(_("Open File"))
-            combo.append_text(_("Open Directory"))
+            combo.append_text(_("Open File..."))
+            combo.append_text(_("Open Dir..."))
         combo.set_active(0)
-        combo.connect("changed", self.on_open_mode_changed)
-        self.on_open_mode_changed(combo)
-        button.connect("clicked", self.on_open_clicked)
+        self._open_mode = 0
+        self._open_changed_id = combo.connect("changed", self.on_open_mode_changed)
+        combo.connect("notify::popup-shown", self.on_open_popup_shown)
+
+    def on_open_popup_shown(self, combo, _pspec):
+        # Clear selection while the menu is open so choosing the same
+        # entry again still emits "changed" and re-opens the dialog.
+        if combo.get_property("popup-shown"):
+            self._open_mode = max(0, combo.get_active())
+            combo.handler_block(self._open_changed_id)
+            combo.set_active(-1)
+            combo.handler_unblock(self._open_changed_id)
+        elif combo.get_active() < 0:
+            combo.handler_block(self._open_changed_id)
+            combo.set_active(self._open_mode)
+            combo.handler_unblock(self._open_changed_id)
 
     def on_open_mode_changed(self, combo):
-        icon_name = "folder-open" if combo.get_active() == 1 else "document-open"
-        button = self['button_open']
-        if button is not None:
-            button.set_image(
-                gtk.Image.new_from_icon_name(icon_name, gtk.IconSize.BUTTON))
-
-    def on_open_clicked(self, *args):
-        combo = self['combobox_open_mode']
-        if combo is not None and combo.get_active() == 1:
+        active = combo.get_active()
+        if active < 0:
+            return
+        self._open_mode = active
+        if active == 1:
             self.drag.request_open_dir()
         else:
             self.drag.request_open()
