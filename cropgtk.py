@@ -851,7 +851,7 @@ class App:
         box.pack_start(split_sep, False, False, 4)
 
         fill_check = gtk.CheckButton.new_with_label(
-            _("Fill missing areas if split line is not vertical")
+            _("Fill missing areas if split line is not vertica (will create .png filling with transparent background)")
         )
         fill_check.set_active(self.settings.get("split_fill_missing", True))
         box.pack_start(fill_check, False, False, 0)
