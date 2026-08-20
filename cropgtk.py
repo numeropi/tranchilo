@@ -39,10 +39,10 @@ import webbrowser
 APP_NAME = "CropGTK"
 APP_FORGE_URL = "https://codeberg.org/jepler/cropgui"
 APP_AUTHORS = [
-    "Jeff Epler <jepler@unpythonic.net>",
+    "Jeff Epler (jepler@unpythonic.net)",
 ]
 APP_CONTRIBUTORS = [
-    "Kapis <kapis@riseup.net>",
+    "Kapis (kapis@riseup.net)",
     "Onno Garms",
     "Conrad Hughes",
     "Reuben Peterkin",
