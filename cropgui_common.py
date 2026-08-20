@@ -558,6 +558,38 @@ class DragManagerBase(object):
     def _mark_split_customized(self):
         self.split_customized = True
 
+    def split_reset(self):
+        """Restore the default vertical split (no extra vertices)."""
+        self._reset_split_points()
+        self.split_hover = False
+        self.render()
+
+    def split_create_vertex_at(self, x, y):
+        """Insert a vertex on the split polyline nearest to screen (x, y)."""
+        points = self._split_screen_points()
+        if len(points) < 2:
+            return False
+        best = None
+        for i in range(len(points) - 1):
+            x0, y0 = points[i]
+            x1, y1 = points[i + 1]
+            dist2, t = self._split_point_to_segment(x, y, x0, y0, x1, y1)
+            if best is None or dist2 < best[0]:
+                best = (dist2, i, t)
+        if best is None:
+            return False
+        seg_i, t = best[1], best[2]
+        # Keep the new point clearly between existing vertices.
+        t = clamp(t, 0.05, 0.95)
+        x0, y0 = self.split_points[seg_i]
+        x1, y1 = self.split_points[seg_i + 1]
+        xf = x0 + t * (x1 - x0)
+        yf = y0 + t * (y1 - y0)
+        self.split_points.insert(seg_i + 1, [xf, yf])
+        self._mark_split_customized()
+        self.render()
+        return True
+
     def save_prev_crop(self):
         self.prev_w = self.w
         self.prev_h = self.h
@@ -565,6 +597,20 @@ class DragManagerBase(object):
         self.prev_bottom = getattr(self, 'bottom', 0)
         self.prev_left = getattr(self, 'left', 0)
         self.prev_right = getattr(self, 'right', 0)
+
+    def restore_prev_crop(self):
+        """Re-apply the last crop rect, clamped to the current image size.
+
+        Call after the next image is loaded and EXIF rotation is applied.
+        Split lines are intentionally not restored (reset in set_image).
+        """
+        if self.prev_w <= 0 or self.prev_h <= 0 or self.w <= 0 or self.h <= 0:
+            return
+        left = max(0, min(int(self.prev_left), max(self.w - 1, 0)))
+        right = max(left + 1, min(int(self.prev_right), self.w))
+        top = max(0, min(int(self.prev_top), max(self.h - 1, 0)))
+        bottom = max(top + 1, min(int(self.prev_bottom), self.h))
+        self.set_crop(top, left, right, bottom)
 
     def set_image(self, image):
         if image is None:
@@ -577,6 +623,7 @@ class DragManagerBase(object):
         else:
             self._orig_image = image.copy()
             self._rotation = 1
+            # New image: always start with a centered vertical split line.
             self._reset_split_points()
             self.image_or_rotation_changed()
 

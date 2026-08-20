@@ -127,7 +127,25 @@ class DragManager(DragManagerBase):
         if event.type == gdk.EventType._2BUTTON_PRESS:
             return
         x, y = self.coords(event)
+        if event.button == 3:
+            if self.split_mode and self._hit_split(x, y) is not None:
+                self.show_split_context_menu(event, x, y)
+            return
+        if event.button != 1:
+            return
         self.drag_start(x, y, event.state & gdk.ModifierType.SHIFT_MASK)
+
+    def show_split_context_menu(self, event, x, y):
+        menu = gtk.Menu()
+        create = gtk.MenuItem.new_with_label("Create vertex point")
+        create.connect(
+            'activate', lambda *a: self.split_create_vertex_at(x, y))
+        menu.append(create)
+        reset = gtk.MenuItem.new_with_label("Reset")
+        reset.connect('activate', lambda *a: self.split_reset())
+        menu.append(reset)
+        menu.show_all()
+        menu.popup_at_pointer(event)
 
     def motion(self, w, event):
         if self.image is None:
@@ -990,6 +1008,8 @@ class App:
             if rotation in (3,6,8):
                 while drag.rotation != rotation:
                     drag.rotate_ccw()
+            # Keep previous crop box for the next image; split was reset in set_image.
+            drag.restore_prev_crop()
             drag.fit_scale = scale
             drag.scale = scale
             self.update_zoom_buttons()

@@ -293,6 +293,8 @@ try:
         thumbnail = image.copy()
         thumbnail.thumbnail((drag.w//drag.scale, drag.h//drag.scale))
         drag.image = thumbnail
+        # Keep previous crop box for the next image; split was reset in set_image.
+        drag.restore_prev_crop()
 
         # get user input
         set_busy(0)
