@@ -505,29 +505,31 @@ class DragManagerBase(object):
         mask.paste(1, (l, t, r, b))
         image = Image.composite(self.image, self.blurred, mask)
 
-        if self.show_handles or self.split_mode:
+        if self.show_handles:
             dx = (r - l) / 3
             dy = (b - t) / 3
 
             mask = Image.new('1', self.image.size, 1)
             draw = ImageDraw.Draw(mask)
 
-            if self.show_handles:
-                draw.line([l, t, r, t], fill=0)
-                draw.line([l, b, r, b], fill=0)
-                draw.line([l, t, l, b], fill=0)
-                draw.line([r, t, r, b], fill=0)
+            draw.line([l, t, r, t], fill=0)
+            draw.line([l, b, r, b], fill=0)
+            draw.line([l, t, l, b], fill=0)
+            draw.line([r, t, r, b], fill=0)
 
-                draw.line([l, t+dy, r, t+dy], fill=0)
-                draw.line([l, b-dy, r, b-dy], fill=0)
-                draw.line([l+dx, t, l+dx, b], fill=0)
-                draw.line([r-dx, t, r-dx, b], fill=0)
-
-            if self.split_mode:
-                mx = (l + r) // 2
-                draw.line([mx, t, mx, b], fill=0)
+            draw.line([l, t+dy, r, t+dy], fill=0)
+            draw.line([l, b-dy, r, b-dy], fill=0)
+            draw.line([l+dx, t, l+dx, b], fill=0)
+            draw.line([r-dx, t, r-dx, b], fill=0)
 
             image = Image.composite(image, self.xor, mask)
+
+        if self.split_mode:
+            mx = (l + r) // 2
+            draw = ImageDraw.Draw(image)
+            red = {'RGB': (255, 0, 0), 'RGBA': (255, 0, 0, 255)}.get(
+                image.mode, 255)
+            draw.line([mx, t, mx, b], fill=red)
         return image
 
     def classify(self, x, y):
