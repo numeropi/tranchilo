@@ -51,11 +51,29 @@
 	  </child>
 
 	  <child>
+	    <object class="GtkToolButton" id="toolbutton_prev">
+	      <property name="visible">True</property>
+	      <property name="label" translatable="yes">Previous</property>
+	      <property name="use_underline">True</property>
+	      <property name="icon_name">go-previous</property>
+	      <property name="sensitive">False</property>
+	      <property name="visible_horizontal">True</property>
+	      <property name="visible_vertical">True</property>
+	      <property name="is_important">False</property>
+	    </object>
+	    <packing>
+	      <property name="expand">False</property>
+	      <property name="homogeneous">True</property>
+	    </packing>
+	  </child>
+
+	  <child>
 	    <object class="GtkToolButton" id="toolbutton2">
 	      <property name="visible">True</property>
-	      <property name="label" translatable="yes">Skip</property>
+	      <property name="label" translatable="yes">Next</property>
 	      <property name="use_underline">True</property>
 	      <property name="icon_name">go-next</property>
+	      <property name="sensitive">False</property>
 	      <property name="visible_horizontal">True</property>
 	      <property name="visible_vertical">True</property>
 	      <property name="is_important">False</property>

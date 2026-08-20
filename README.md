@@ -37,8 +37,8 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `Ctrl+O` | Open File |
 | `Ctrl+D` | Open Directory |
 | `Ctrl+C` / `Enter` | Crop (save) |
-| `Escape` / `Right` / `n` | Skip / next image |
-| `Left` | Previous image |
+| `Escape` / `Right` / `n` | Next image (when available) |
+| `Left` | Previous image (when available) |
 | `s` | Save and stay on current image |
 | `q` | Quit |
 | `,` / `<` | Rotate left |

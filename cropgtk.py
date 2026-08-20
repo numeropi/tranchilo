@@ -29,6 +29,7 @@ import filechooser
 from gi.repository import GdkPixbuf as GdkPixbuf
 
 import argparse
+import signal
 import sys
 import traceback
 
@@ -36,18 +37,24 @@ import traceback
 # unexpectedly" messages but denied the ability to actually "report [the]
 # problem"
 def excepthook(exc_type, exc_obj, exc_tb):
+    if issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+        return
     try:
         w = app['window1']
     except NameError:
         w = None
     lines = traceback.format_exception(exc_type, exc_obj, exc_tb)
     print("".join(lines))
-    m = gtk.MessageDialog(w,
-                gtk.DialogFlags.MODAL | gtk.DialogFlags.DESTROY_WITH_PARENT,
-                gtk.MessageType.ERROR, gtk.ButtonsType.OK,
-                _("Stepconf encountered an error.  The following "
-                "information may be useful in troubleshooting:\n\n")
-                + "".join(lines))
+    m = gtk.MessageDialog(
+        transient_for=w,
+        modal=True,
+        destroy_with_parent=True,
+        message_type=gtk.MessageType.ERROR,
+        buttons=gtk.ButtonsType.OK,
+        text=_("Stepconf encountered an error.  The following "
+               "information may be useful in troubleshooting:\n\n")
+               + "".join(lines),
+    )
     m.show()
     m.run()
     m.destroy()
@@ -75,6 +82,9 @@ class DragManager(DragManagerBase):
         w.connect('key-press-event', self.key)
         g['toolbutton1'].connect('clicked', self.done)
         g['toolbutton2'].connect('clicked', self.escape)
+        prev_btn = g['toolbutton_prev']
+        if prev_btn is not None:
+            prev_btn.connect('clicked', self.previous)
         g['toolbutton3'].connect('clicked', self.ccw)
         g['toolbutton4'].connect('clicked', self.cw)
         open_btn = g['toolbutton_open']
@@ -166,7 +176,9 @@ class DragManager(DragManagerBase):
 
     def close(self, *args):
         self.result = -1
-        self.loop.quit()
+        loop = getattr(self, 'loop', None)
+        if loop is not None and loop.is_running():
+            loop.quit()
 
     # This does zoom in, in the sense that the GTK window gets twice as big.
     # What I really want to do is to either 
@@ -225,8 +237,12 @@ class DragManager(DragManagerBase):
             return True
         if e.keyval == gdk.KEY_Escape: self.escape()
         elif e.keyval == gdk.KEY_Return: self.done()
-        elif e.keyval == gdk.KEY_Left: self.previous()
-        elif e.keyval == gdk.KEY_Right: self.escape()
+        elif e.keyval == gdk.KEY_Left:
+            if self._nav_can_previous():
+                self.previous()
+        elif e.keyval == gdk.KEY_Right:
+            if self._nav_can_next():
+                self.escape()
         elif ctrl and e.keyval in (gdk.KEY_c, gdk.KEY_C): self.done()
         elif ctrl and e.keyval in (gdk.KEY_o, gdk.KEY_O):
             self.request_open()
@@ -238,7 +254,9 @@ class DragManager(DragManagerBase):
                 r_delta = self.round_x
             else:
                 b_delta = r_delta = 1
-            if e.string == 'n': self.escape()
+            if e.string == 'n':
+                if self._nav_can_next():
+                    self.escape()
             elif e.string == 'q': self.close()
             elif e.string == 's': self.save_and_stay()
             elif e.string in ',<': self.rotate_ccw()
@@ -260,6 +278,14 @@ class DragManager(DragManagerBase):
         # skipping the next image in a multi-file invocation.  Not clear
         # what's going on, but this stops it.
         return True
+
+    def _nav_can_previous(self):
+        btn = self.g['toolbutton_prev']
+        return btn is not None and btn.get_sensitive()
+
+    def _nav_can_next(self):
+        btn = self.g['toolbutton2']
+        return btn is not None and btn.get_sensitive()
 
     def image_set(self):
         self.render()
@@ -401,6 +427,7 @@ class App:
         self.drag.image = None
         self['window1'].set_title(_("CropGTK"))
         self.log(_("Open a file to start cropping"))
+        self.update_nav_buttons(0, 0)
 
     def set_image_title(self, image_name, index, total):
         base = os.path.basename(image_name)
@@ -409,6 +436,14 @@ class App:
                 _("%s (%d/%d) - CropGTK") % (base, index + 1, total))
         else:
             self['window1'].set_title(_("%s - CropGTK") % base)
+
+    def update_nav_buttons(self, index, total):
+        prev_btn = self['toolbutton_prev']
+        next_btn = self['toolbutton2']
+        if prev_btn is not None:
+            prev_btn.set_sensitive(total > 0 and index > 0)
+        if next_btn is not None:
+            next_btn.set_sensitive(total > 0 and index < total - 1)
 
     def show_settings(self, *args):
         dialog = gtk.Dialog(
@@ -524,6 +559,7 @@ class App:
             drag.save_prev_crop()
             drag.round_right_and_bottom = self.round_right_and_bottom
             self.set_image_title(image_name, idx, len(names))
+            self.update_nav_buttons(idx, len(names))
             self.set_busy()
             try:
                 image = Image.open(image_name)
@@ -536,10 +572,14 @@ class App:
                 thumbnail = image.copy()
                 thumbnail.thumbnail((drag.w//scale, drag.h//scale))
             except (IOError,) as detail:
-                m = gtk.MessageDialog(self['window1'],
-                    gtk.DialogFlags.MODAL | gtk.DialogFlags.DESTROY_WITH_PARENT,
-                    gtk.MessageType.ERROR, gtk.ButtonsType.OK,
-                    "Could not open %s: %s" % (image_name, detail))
+                m = gtk.MessageDialog(
+                    transient_for=self['window1'],
+                    modal=True,
+                    destroy_with_parent=True,
+                    message_type=gtk.MessageType.ERROR,
+                    buttons=gtk.ButtonsType.OK,
+                    text="Could not open %s: %s" % (image_name, detail),
+                )
                 m.show()
                 m.run()
                 m.destroy()
@@ -568,6 +608,7 @@ class App:
                     if new_files:
                         names[idx + 1:idx + 1] = new_files
                         self.set_image_title(image_name, idx, len(names))
+                        self.update_nav_buttons(idx, len(names))
                     v = 2
                     continue
                 if v == 5:             # open directory
@@ -575,6 +616,7 @@ class App:
                     if new_files:
                         names[idx + 1:idx + 1] = new_files
                         self.set_image_title(image_name, idx, len(names))
+                        self.update_nav_buttons(idx, len(names))
                     v = 2
                     continue
                 if v == 0:
@@ -658,8 +700,21 @@ app = App(
     crop_subdir=args.crop_subdir,
     files=args.files,
 )
+
+def _handle_sigint(*_args):
+    """Quit cleanly on Ctrl+C from the terminal."""
+    try:
+        app.drag.close()
+    except Exception:
+        sys.exit(0)
+    return GLib.SOURCE_CONTINUE
+
+GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _handle_sigint)
+
 try:
     app.run()
+except KeyboardInterrupt:
+    pass
 finally:
     app.task.done()
     del app.task
