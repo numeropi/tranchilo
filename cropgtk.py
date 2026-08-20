@@ -127,6 +127,12 @@ class DragManager(DragManagerBase):
         if event.type == gdk.EventType._2BUTTON_PRESS:
             return
         x, y = self.coords(event)
+        if self.picking_fill_color:
+            if event.button == 1:
+                self.apply_fill_color_at(x, y)
+            else:
+                self.cancel_fill_color_pick()
+            return
         if event.button == 3:
             if self.split_mode and self._hit_split(x, y) is not None:
                 self.show_split_context_menu(event, x, y)
@@ -144,8 +150,59 @@ class DragManager(DragManagerBase):
         reset = gtk.MenuItem.new_with_label("Reset")
         reset.connect('activate', lambda *a: self.split_reset())
         menu.append(reset)
+        # Eyedropper only when an intermediate vertex exists (>2 points).
+        if len(self.split_points) > 2:
+            define = gtk.MenuItem.new_with_label("Define fill colour")
+            define.connect('activate', lambda *a: self.start_fill_color_pick())
+            menu.append(define)
         menu.show_all()
         menu.popup_at_pointer(event)
+
+    def _color_picker_cursor(self):
+        display = gdk.Display.get_default()
+        if display is not None:
+            for name in ("color-picker", "eyedropper", "crosshair"):
+                try:
+                    cursor = gdk.Cursor.new_from_name(display, name)
+                except TypeError:
+                    cursor = None
+                if cursor is not None:
+                    return cursor
+        return gdk.Cursor(gdk.CursorType.CROSSHAIR)
+
+    def start_fill_color_pick(self):
+        self.picking_fill_color = True
+        i = self.g['image1']
+        win = i.get_window() if i and hasattr(i, 'get_window') else None
+        if win is not None:
+            win.set_cursor(self._color_picker_cursor())
+        self.g.log(_("Click the image to pick the split fill colour (Esc to cancel)"))
+
+    def cancel_fill_color_pick(self):
+        if not self.picking_fill_color:
+            return
+        self.picking_fill_color = False
+        i = self.g['image1']
+        if i:
+            pointer = get_pointer(i)
+            if pointer is not None:
+                self.idle_motion(pointer.x, pointer.y)
+        self.g.log("")
+
+    def apply_fill_color_at(self, x, y):
+        rgb = self.sample_image_color(x, y)
+        if rgb is None:
+            return False
+        self.split_fill_color_override = format_hex_color(*rgb)
+        self.picking_fill_color = False
+        self.g.log(_("Split fill colour for this image: %s")
+                   % self.split_fill_color_override)
+        i = self.g['image1']
+        if i:
+            pointer = get_pointer(i)
+            if pointer is not None:
+                self.idle_motion(pointer.x, pointer.y)
+        return True
 
     def motion(self, w, event):
         if self.image is None:
@@ -186,6 +243,8 @@ class DragManager(DragManagerBase):
                 tip_widget.set_tooltip_text(None)
         if self.busy:
             cursor = self.idle_cursor
+        elif self.picking_fill_color:
+            cursor = self._color_picker_cursor()
         else:
             what = self.classify(x, y)
             cursor = self.cursor_map.get(what, None)
@@ -333,7 +392,11 @@ class DragManager(DragManagerBase):
             elif ctrl and e.keyval in (gdk.KEY_d, gdk.KEY_D):
                 self.request_open_dir()
             return True
-        if e.keyval == gdk.KEY_Escape: self.escape()
+        if e.keyval == gdk.KEY_Escape:
+            if self.picking_fill_color:
+                self.cancel_fill_color_pick()
+                return True
+            self.escape()
         elif e.keyval == gdk.KEY_Return: self.done()
         elif e.keyval == gdk.KEY_Left:
             if self._nav_can_previous():
@@ -907,7 +970,7 @@ class App:
 
     def resolve_split_fill(self, do_split, split_points, corners):
         """Return (split_fill, split_fill_color) for a CropRequest."""
-        color = self.settings.get(
+        color = getattr(self.drag, 'split_fill_color_override', None) or self.settings.get(
             "split_fill_color", DEFAULT_SETTINGS["split_fill_color"])
         if not do_split or self.split_is_vertical(split_points, corners):
             return True, color

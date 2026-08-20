@@ -559,6 +559,9 @@ class DragManagerBase(object):
         self._split_handle_radius = 8
         self._split_line_hit = 6
         self._split_click_slop = 4
+        # Per-image override from the eyedropper (not saved to settings).
+        self.split_fill_color_override = None
+        self.picking_fill_color = False
 
     def _reset_split_points(self):
         self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
@@ -566,6 +569,26 @@ class DragManagerBase(object):
 
     def _mark_split_customized(self):
         self.split_customized = True
+
+    def clear_split_fill_override(self):
+        self.split_fill_color_override = None
+        self.picking_fill_color = False
+
+    def sample_image_color(self, x, y):
+        """Return (r, g, b) from the display image at screen coords, or None."""
+        if self.image is None:
+            return None
+        w, h = self.image.size
+        px = int(round(x))
+        py = int(round(y))
+        if px < 0 or py < 0 or px >= w or py >= h:
+            return None
+        pixel = self.image.getpixel((px, py))
+        if isinstance(pixel, int):
+            return (pixel, pixel, pixel)
+        if isinstance(pixel, (tuple, list)) and len(pixel) >= 3:
+            return (int(pixel[0]), int(pixel[1]), int(pixel[2]))
+        return None
 
     def split_reset(self):
         """Restore the default vertical split (no extra vertices)."""
@@ -629,11 +652,13 @@ class DragManagerBase(object):
             self.w = self.h = 0
             self._image = None
             self._reset_split_points()
+            self.clear_split_fill_override()
         else:
             self._orig_image = image.copy()
             self._rotation = 1
             # New image: always start with a centered vertical split line.
             self._reset_split_points()
+            self.clear_split_fill_override()
             self.image_or_rotation_changed()
 
     def apply_rotation(self, image):
