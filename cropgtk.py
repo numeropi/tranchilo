@@ -201,24 +201,30 @@ class DragManager(DragManagerBase):
         self.result = 5
         self.loop.quit()
 
+    def request_open_recent(self, path):
+        self.g.pending_recent = path
+        self.result = 6
+        self.loop.quit()
+
     def close(self, *args):
         self.result = -1
         loop = getattr(self, 'loop', None)
         if loop is not None and loop.is_running():
             loop.quit()
 
-    # Zoom changes the display scale (power of 2). The image lives in a
-    # ScrolledWindow so zooming in adds scrollbars instead of growing the window.
+    # Zoom adjusts display scale in small steps (lower scale = larger image).
+    # The image lives in a ScrolledWindow so zooming in adds scrollbars
+    # instead of growing the window.
     def zoom(self, in_out):
         if self.image is None or not hasattr(self, 'copy_of_original'):
             return
         if in_out == "in":
             if self.scale <= 1:
                 return
-            new_scale = self.scale // 2
+            new_scale = self.scale - 1
         else:
             fit = getattr(self, 'fit_scale', None) or self.scale
-            new_scale = self.scale * 2
+            new_scale = self.scale + 1
             if new_scale > fit:
                 new_scale = fit
             if new_scale == self.scale:
@@ -423,8 +429,14 @@ class App:
         self.filechooser = None
         self.folderchooser = None
         self.last_dir = None
+        self.pending_recent = None
+        self.update_recents_menu()
         self['window1'].set_title(_("CropGTK"))
         self['window1'].maximize()
+        for path in self.files:
+            add_recent(self.settings, path)
+        if self.files:
+            self.update_recents_menu()
 
     def __getitem__(self, name):
         return self.builder.get_object(name)
@@ -447,6 +459,7 @@ class App:
         icons = (
             ('menuitem_open_file', 'document-open'),
             ('menuitem_open_dir', 'folder-open'),
+            ('menuitem_recents', 'document-open-recent'),
             ('menuitem_crop', 'edit-cut'),
             ('menuitem_rotate_left', 'object-rotate-left'),
             ('menuitem_rotate_right', 'object-rotate-right'),
@@ -535,6 +548,9 @@ class App:
         files = self.filechooser.run(self.last_dir)
         if files:
             self.last_dir = os.path.dirname(files[0])
+            for path in files:
+                add_recent(self.settings, path)
+            self.update_recents_menu()
         return list(files) if files else []
 
     IMAGE_EXTENSIONS = (
@@ -550,6 +566,13 @@ class App:
         if not folder:
             return []
         self.last_dir = folder
+        names = self.images_in_directory(folder)
+        if names:
+            add_recent(self.settings, folder)
+            self.update_recents_menu()
+        return names
+
+    def images_in_directory(self, folder):
         names = []
         try:
             entries = sorted(os.listdir(folder))
@@ -563,6 +586,59 @@ class App:
         if not names:
             self.log(_("No images found in %s") % folder)
         return names
+
+    def open_recent_path(self, path):
+        """Resolve a recent file or folder into a list of image paths."""
+        if not path:
+            return []
+        path = os.path.abspath(os.path.expanduser(path))
+        if os.path.isdir(path):
+            names = self.images_in_directory(path)
+            if names:
+                self.last_dir = path
+                add_recent(self.settings, path)
+                self.update_recents_menu()
+            return names
+        if os.path.isfile(path):
+            self.last_dir = os.path.dirname(path)
+            add_recent(self.settings, path)
+            self.update_recents_menu()
+            return [path]
+        self.log(_("Not found: %s") % path)
+        remove_recent(self.settings, path)
+        self.update_recents_menu()
+        return []
+
+    def update_recents_menu(self):
+        """Rebuild File → Recents... submenu from saved paths."""
+        menu = self['menu_recents']
+        parent = self['menuitem_recents']
+        if menu is None:
+            return
+        for child in list(menu.get_children()):
+            menu.remove(child)
+        recents = list(self.settings.get("recents") or [])[:RECENT_MAX]
+        if not recents:
+            empty = gtk.MenuItem.new_with_label(_("No recent items"))
+            empty.set_sensitive(False)
+            menu.append(empty)
+            empty.show()
+            if parent is not None:
+                parent.set_sensitive(True)
+            return
+        for path in recents:
+            label = path
+            home = os.path.expanduser("~")
+            if path.startswith(home + os.sep):
+                label = "~" + path[len(home):]
+            item = gtk.MenuItem.new_with_label(label)
+            item.connect(
+                'activate',
+                lambda _w, p=path: self.drag.request_open_recent(p))
+            menu.append(item)
+            item.show()
+        if parent is not None:
+            parent.set_sensitive(True)
 
     def show_idle(self):
         self.drag.image = None
@@ -828,6 +904,14 @@ class App:
                         idx = len(names)
                         names.extend(new_files)
                     continue
+                if v == 6:
+                    path = self.pending_recent
+                    self.pending_recent = None
+                    new_files = self.open_recent_path(path)
+                    if new_files:
+                        idx = len(names)
+                        names.extend(new_files)
+                    continue
                 continue
 
             image_name = names[idx]
@@ -890,6 +974,16 @@ class App:
                     continue
                 if v == 5:             # open directory
                     new_files = self.choose_directory()
+                    if new_files:
+                        names[idx + 1:idx + 1] = new_files
+                        self.set_image_title(image_name, idx, len(names))
+                        self.update_nav_buttons(idx, len(names))
+                    v = 2
+                    continue
+                if v == 6:             # open recent file/folder
+                    path = self.pending_recent
+                    self.pending_recent = None
+                    new_files = self.open_recent_path(path)
                     if new_files:
                         names[idx + 1:idx + 1] = new_files
                         self.set_image_title(image_name, idx, len(names))

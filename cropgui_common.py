@@ -128,11 +128,14 @@ _CONFIG_DIR = os.path.join(
 )
 _CONFIG_FILE = os.path.join(_CONFIG_DIR, "settings.ini")
 
+RECENT_MAX = 6
+
 DEFAULT_SETTINGS = {
     "crop_subdir": False,
     "compress": "preserve",
     "split_fill_color": "#ffffff",
     "split_fill_missing": True,
+    "recents": [],
 }
 
 
@@ -169,9 +172,10 @@ def color_for_image_mode(rgb, mode):
 def load_settings():
     """Load persistent settings from ~/.config/cropgui/settings.ini."""
     settings = dict(DEFAULT_SETTINGS)
+    settings["recents"] = []
     try:
         import configparser
-        cp = configparser.ConfigParser()
+        cp = configparser.ConfigParser(interpolation=None)
         if not cp.read(_CONFIG_FILE):
             return settings
         if cp.has_section("cropgui"):
@@ -192,6 +196,15 @@ def load_settings():
             elif cp.has_option("cropgui", "split_ask_fill"):
                 # Older builds stored "ask"; treat as fill-enabled default.
                 settings["split_fill_missing"] = True
+        if cp.has_section("recents"):
+            items = []
+            for i in range(1, RECENT_MAX + 1):
+                key = "path%d" % i
+                if cp.has_option("recents", key):
+                    path = cp.get("recents", key).strip()
+                    if path:
+                        items.append(path)
+            settings["recents"] = items
     except Exception:
         pass
     return settings
@@ -200,7 +213,7 @@ def load_settings():
 def save_settings(settings):
     """Write settings to ~/.config/cropgui/settings.ini."""
     import configparser
-    cp = configparser.ConfigParser()
+    cp = configparser.ConfigParser(interpolation=None)
     cp["cropgui"] = {
         "crop_subdir": "true" if settings.get("crop_subdir") else "false",
         "compress": settings.get("compress", DEFAULT_SETTINGS["compress"]),
@@ -210,9 +223,37 @@ def save_settings(settings):
         "split_fill_missing": "true" if settings.get(
             "split_fill_missing", True) else "false",
     }
+    cp["recents"] = {}
+    for i, path in enumerate(settings.get("recents") or [], start=1):
+        if i > RECENT_MAX:
+            break
+        cp["recents"]["path%d" % i] = path
     os.makedirs(_CONFIG_DIR, exist_ok=True)
     with open(_CONFIG_FILE, "w") as f:
         cp.write(f)
+
+
+def add_recent(settings, path):
+    """Push path to the front of recents (max RECENT_MAX) and persist."""
+    if not path:
+        return
+    path = os.path.abspath(os.path.expanduser(path))
+    recents = [p for p in (settings.get("recents") or []) if p != path]
+    recents.insert(0, path)
+    settings["recents"] = recents[:RECENT_MAX]
+    save_settings(settings)
+
+
+def remove_recent(settings, path):
+    """Drop a missing/invalid path from recents and persist."""
+    if not path:
+        return
+    path = os.path.abspath(os.path.expanduser(path))
+    recents = [p for p in (settings.get("recents") or []) if p != path]
+    if recents == (settings.get("recents") or []):
+        return
+    settings["recents"] = recents
+    save_settings(settings)
 
 
 def imagemagick_compress_args(image, mode="preserve"):

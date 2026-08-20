@@ -52,6 +52,23 @@
 		      <property name="use_underline">True</property>
 		    </object>
 		  </child>
+		  <child>
+		    <object class="GtkSeparatorMenuItem" id="separatormenuitem_file">
+		      <property name="visible">True</property>
+		    </object>
+		  </child>
+		  <child>
+		    <object class="GtkMenuItem" id="menuitem_recents">
+		      <property name="visible">True</property>
+		      <property name="label" translatable="yes">Recents...</property>
+		      <property name="use_underline">True</property>
+		      <child type="submenu">
+			<object class="GtkMenu" id="menu_recents">
+			  <property name="visible">True</property>
+			</object>
+		      </child>
+		    </object>
+		  </child>
 		</object>
 	      </child>
 	    </object>
