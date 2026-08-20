@@ -147,7 +147,7 @@ class DragManager(DragManagerBase):
         DRAG_T: gdk.Cursor(gdk.CursorType.TOP_SIDE),
         DRAG_B: gdk.Cursor(gdk.CursorType.BOTTOM_SIDE),
         DRAG_C: gdk.Cursor(gdk.CursorType.FLEUR),
-        DRAG_SPLIT: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW)}
+        DRAG_SPLIT: gdk.Cursor(gdk.CursorType.FLEUR)}
 
     def idle_motion(self, x, y):
         i = self.g['image1']
@@ -232,6 +232,7 @@ class DragManager(DragManagerBase):
 
         # These values get reset below; save and restore them explicitly.
         t, l, r, b = self.top, self.left, self.right, self.bottom
+        saved_split = [list(p) for p in self.split_points]
 
         image = self.copy_of_original
         # Must reset .w and .h since those may have been "rotated".
@@ -245,6 +246,7 @@ class DragManager(DragManagerBase):
             while self.rotation != rotation:
                 self.rotate_ccw()
         self.scale = new_scale
+        self.split_points = saved_split
         self.set_crop(t, l, r, b)
         self.g.update_zoom_buttons()
 

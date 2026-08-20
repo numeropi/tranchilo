@@ -539,6 +539,10 @@ class DragManagerBase(object):
         self.split_mode = False
         self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
         self.split_drag_index = None
+        self.split_drag_all = False
+        self.split_points0 = None
+        self.split_x0 = None
+        self.split_y0 = None
         self._split_handle_radius = 8
         self._split_line_hit = 6
 
@@ -806,7 +810,7 @@ class DragManagerBase(object):
         DRAG_T: 'top_side',
         DRAG_B: 'bottom_side',
         DRAG_C: 'fleur',
-        DRAG_SPLIT: 'sb_h_double_arrow'}
+        DRAG_SPLIT: 'fleur'}
 
     def drag_start(self, x, y, fixed=False):
         self.x0 = x
@@ -816,15 +820,20 @@ class DragManagerBase(object):
         self.r0 = self.right
         self.b0 = self.bottom
         self.split_drag_index = None
+        self.split_drag_all = False
+        self.split_points0 = None
         self.split_x0 = None
+        self.split_y0 = None
 
         if self.split_mode:
             hit = self._hit_split(x, y)
             if hit is not None:
                 if hit[0] == 'vertex':
                     self.split_drag_index = hit[1]
-                else:
-                    # Click on a segment: insert a new vertex and drag it.
+                    self.split_x0 = self.split_points[self.split_drag_index][0]
+                    self.split_y0 = self.split_points[self.split_drag_index][1]
+                elif fixed:
+                    # Shift+click on a segment: insert a new vertex and drag it.
                     seg_i, t = hit[1], hit[2]
                     x0, y0 = self.split_points[seg_i]
                     x1, y1 = self.split_points[seg_i + 1]
@@ -832,8 +841,13 @@ class DragManagerBase(object):
                     yf = y0 + t * (y1 - y0)
                     self.split_points.insert(seg_i + 1, [xf, yf])
                     self.split_drag_index = seg_i + 1
+                    self.split_x0 = xf
+                    self.split_y0 = yf
                     self.render()
-                self.split_x0 = self.split_points[self.split_drag_index][0]
+                else:
+                    # Drag on a segment: translate the whole split polyline.
+                    self.split_drag_all = True
+                    self.split_points0 = [list(p) for p in self.split_points]
                 self.state = DRAG_SPLIT
                 self.fixed_ratio = False
                 return
@@ -847,15 +861,24 @@ class DragManagerBase(object):
             self.fixed_ratio = False
 
     def drag_continue(self, x, y):
-        if self.state == DRAG_SPLIT and self.split_drag_index is not None:
-            _, l, r, _ = self.get_corners()
+        if self.state == DRAG_SPLIT:
+            t, l, r, b = self.get_corners()
             width = float(max(r - l, 1))
+            height = float(max(b - t, 1))
             dx = (x - self.x0) * int(self.scale)
-            delta = dx / width
-            idx = self.split_drag_index
-            yf = self.split_points[idx][1]
-            self.split_points[idx] = [
-                clamp(self.split_x0 + delta, 0.0, 1.0), yf]
+            dy = (y - self.y0) * int(self.scale)
+            delta_x = dx / width
+            delta_y = dy / height
+            if self.split_drag_all and self.split_points0 is not None:
+                xs = [p[0] for p in self.split_points0]
+                delta_x = clamp(delta_x, -min(xs), 1.0 - max(xs))
+                self.split_points = [
+                    [xf + delta_x, yf] for xf, yf in self.split_points0]
+            elif self.split_drag_index is not None:
+                idx = self.split_drag_index
+                self.split_points[idx] = [
+                    clamp(self.split_x0 + delta_x, 0.0, 1.0),
+                    clamp(self.split_y0 + delta_y, 0.0, 1.0)]
             self.render()
             return
 
