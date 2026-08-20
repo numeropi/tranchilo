@@ -85,6 +85,10 @@ class DragManager(DragManagerBase):
         prev_btn = g['toolbutton_prev']
         if prev_btn is not None:
             prev_btn.connect('clicked', self.previous)
+        split_btn = g['toolbutton_split']
+        if split_btn is not None:
+            split_btn.connect('toggled', self.on_split_toggled)
+            self.split_mode = split_btn.get_active()
         g['toolbutton3'].connect('clicked', self.ccw)
         g['toolbutton4'].connect('clicked', self.cw)
         open_btn = g['toolbutton_open']
@@ -153,6 +157,14 @@ class DragManager(DragManagerBase):
     def done(self, *args):
         self.result = 1
         self.loop.quit()
+
+    def on_split_toggled(self, btn):
+        self.split_mode = btn.get_active()
+        crop_btn = self.g['toolbutton1']
+        if crop_btn is not None:
+            crop_btn.set_label(_("Crop&Split") if self.split_mode else _("Crop"))
+        if self.image is not None:
+            self.render()
 
     def escape(self, *args):
         self.result = 0
@@ -636,6 +648,7 @@ class App:
                     corners=drag.get_corners(),
                     rotation=drag.rotation,
                     target=target,
+                    split=bool(drag.split_mode),
                 ))
                 cropped_any_image = True
             if v == -1: break # user closed app

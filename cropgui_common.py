@@ -188,8 +188,15 @@ ncpus = ncpus()
 
 CropRequest = namedtuple(
     "CropRequest",
-    ["image", "image_name", "corners", "rotation", "target"]
+    ["image", "image_name", "corners", "rotation", "target", "split"],
+    defaults=(False,),
 )
+
+
+def split_output_names(target):
+    """Return paths for left (-A) and right (-B) halves of a cropped file."""
+    root, ext = os.path.splitext(target)
+    return root + "-A" + ext, root + "-B" + ext
 
 
 class CropTask(object):
@@ -272,7 +279,69 @@ class CropTask(object):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            self.log.log(_("Cropped to %s") % shortname)
+            if task.split:
+                self.split_cropped(target, image)
+            else:
+                self.log.log(_("Cropped to %s") % shortname)
+
+    def split_cropped(self, target, source_image):
+        """Split a cropped image into left (-A) and right (-B), then remove target."""
+        try:
+            cropped = Image.open(target)
+        except IOError as detail:
+            self.log.log(_("Split failed: could not open %s: %s") % (target, detail))
+            return
+
+        width, height = cropped.size
+        round_x, _round_y = image_round(cropped)
+        mid = width // 2
+        if round_x > 1:
+            mid = (mid // round_x) * round_x
+        if mid <= 0 or mid >= width:
+            self.log.log(_("Split failed: crop region is too narrow"))
+            return
+
+        target_a, target_b = split_output_names(target)
+        is_jpeg = cropped.format in ("JPEG", "MPO") or source_image.format in ("JPEG", "MPO")
+
+        for path, cropspec in (
+            (target_a, ("%dfx%df+0+0" if is_jpeg else "%dx%d+0+0") % (mid, height)),
+            (target_b, ("%dfx%df+%d+0" if is_jpeg else "%dx%d+%d+0") % (width - mid, height, mid)),
+        ):
+            if is_jpeg:
+                command = ["nice", "jpegtran"]
+                if platform.system() == 'Windows':
+                    command = ["jpegtran"]
+                command += [
+                    "-copy", "all",
+                    "-crop", cropspec,
+                    "-outfile", path,
+                    target,
+                ]
+            else:
+                command = ["nice", "convert"]
+                if platform.system() == 'Windows':
+                    command = ["magick"]
+                command += [
+                    target, "-crop", cropspec, '+repage',
+                ] + imagemagick_compress_args(cropped, self.compress_mode) + [path]
+            print(" ".join(command))
+            subprocess.call(command)
+            subprocess.call(
+                ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        try:
+            os.remove(target)
+        except OSError as detail:
+            self.log.log(_("Could not remove combined crop %s: %s") % (target, detail))
+
+        self.log.log(
+            _("Cropped and split to %s and %s")
+            % (os.path.basename(target_a), os.path.basename(target_b))
+        )
 
 class DragManagerBase(object):
     def __init__(self):
@@ -288,6 +357,7 @@ class DragManagerBase(object):
         self.prev_w = self.prev_h = 0
         self.prev_top = self.prev_bottom = 0
         self.prev_left = self.prev_right = 0
+        self.split_mode = False
 
     def save_prev_crop(self):
         self.prev_w = self.w
@@ -435,22 +505,27 @@ class DragManagerBase(object):
         mask.paste(1, (l, t, r, b))
         image = Image.composite(self.image, self.blurred, mask)
 
-        if self.show_handles:
+        if self.show_handles or self.split_mode:
             dx = (r - l) / 3
             dy = (b - t) / 3
 
             mask = Image.new('1', self.image.size, 1)
             draw = ImageDraw.Draw(mask)
 
-            draw.line([l, t, r, t], fill=0)
-            draw.line([l, b, r, b], fill=0)
-            draw.line([l, t, l, b], fill=0)
-            draw.line([r, t, r, b], fill=0)
-            
-            draw.line([l, t+dy, r, t+dy], fill=0)
-            draw.line([l, b-dy, r, b-dy], fill=0)
-            draw.line([l+dx, t, l+dx, b], fill=0)
-            draw.line([r-dx, t, r-dx, b], fill=0)
+            if self.show_handles:
+                draw.line([l, t, r, t], fill=0)
+                draw.line([l, b, r, b], fill=0)
+                draw.line([l, t, l, b], fill=0)
+                draw.line([r, t, r, b], fill=0)
+
+                draw.line([l, t+dy, r, t+dy], fill=0)
+                draw.line([l, b-dy, r, b-dy], fill=0)
+                draw.line([l+dx, t, l+dx, b], fill=0)
+                draw.line([r-dx, t, r-dx, b], fill=0)
+
+            if self.split_mode:
+                mx = (l + r) // 2
+                draw.line([mx, t, mx, b], fill=0)
 
             image = Image.composite(image, self.xor, mask)
         return image

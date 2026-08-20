@@ -51,6 +51,23 @@
 	  </child>
 
 	  <child>
+	    <object class="GtkToggleToolButton" id="toolbutton_split">
+	      <property name="visible">True</property>
+	      <property name="label" translatable="yes">Split</property>
+	      <property name="use_underline">True</property>
+	      <property name="icon_name">view-dual</property>
+	      <property name="visible_horizontal">True</property>
+	      <property name="visible_vertical">True</property>
+	      <property name="is_important">False</property>
+	      <property name="active">False</property>
+	    </object>
+	    <packing>
+	      <property name="expand">False</property>
+	      <property name="homogeneous">True</property>
+	    </packing>
+	  </child>
+
+	  <child>
 	    <object class="GtkToolButton" id="toolbutton_prev">
 	      <property name="visible">True</property>
 	      <property name="label" translatable="yes">Previous</property>
