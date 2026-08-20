@@ -1,8 +1,8 @@
-# New development occurs on codeberg.org
+# cropgui
 
-https://codeberg.org/jepler/cropgui
+**New development occurs on [Codeberg](https://codeberg.org/jepler/cropgui).**
 
-# A GTK GUI for lossless JPEG cropping
+A GTK (and Tk) GUI for **lossless JPEG cropping**, with optional **crop & split** for dividing an image along a custom line.
 
 Of the pictures I'd like to put online, I've found that in 75% of the cases
 where I want to retouch the photo, it's to crop it and nothing else. Since I
@@ -15,20 +15,44 @@ manpage calls the "iMCU boundary", usually an 8x8 or 16x16 block of pixels.
 This feature may have been pioneered by Guido of jpegclub.org some years ago.
 
 There's apparently a nice Windows front-end to this program, but I didn't find
-a Linux one. So I wrote one! It's pretty basic, but it gets the job done. You
-can download it below.
+a Linux one. So I wrote one! It's pretty basic, but it gets the job done.
+
+## Screenshots
+
+Crop and split interface: yellow crop border, red split line with vertices
+(drag the line horizontally, click or use the context menu to add points):
+
+![CropGTK split interface](screenshots/split_interface.png)
+
+After a split, two files are written (`*-A` and `*-B`). Non-vertical cuts can
+fill missing areas so each half stays rectangular:
+
+![Split output A and B](screenshots/after_split.png)
+
+## Usage
 
 To run cropgui, either list files on the commandline or select them from a file
 browser (in the latter case, you're returned to the browser after cropping the
 selected file(s); hit 'cancel' to exit completely). The output filename is
 chosen automatically, and never overwrites the original (but it will silently
 overwrite an earlier cropped version). For example, if the input is "moon.jpg"
-then the output is "moon-cropped.jpg".
+then the output is "moon-cropped.jpg". With **Crop&Split** enabled, the two
+halves are named like `moon-cropped-A.jpg` and `moon-cropped-B.jpg`.
 
 Images are automatically scaled by a power of 2 (e.g., 1/2, 1/4 or 1/8) in
 order to fit onscreen. While dragging, the cropped image boundary will snap
 to a multiple of 8 or 16 pixels; this represents the limitation that the
 upper-left corner must be at a multiple of the iMCU blocks.
+
+### Split mode (GTK)
+
+1. Enable **Split** on the toolbar (the Crop button becomes **Crop&Split**).
+2. Drag the red line horizontally to move it; add vertices with a click on the
+   line, or right-click for **Create vertex point** / **Reset**.
+3. Vertices can be dragged freely so the cut follows page edges or irregular
+   shapes. Zoom is preserved when you move to the next image.
+4. In **Settings**, choose whether missing areas on non-vertical cuts are filled
+   with a solid color or left transparent (PNG).
 
 ## Keyboard shortcuts (GTK)
 
@@ -53,21 +77,23 @@ upper-left corner must be at a multiple of the iMCU blocks.
 When more than one image is loaded, the window title shows
 `filename (current/total) - CropGTK`.
 
-## PREREQUISITES
+## Prerequisites
 
 cropgui is written in Python and requires the following packages:
+
  * Debian: python3, python3-pil, python3-pil.imagetk, libjpeg-turbo-progs
    (python-tkinter, python-imaging, python-imaging-tk, libjpeg-progs on older systems),
    and libimage-exiftool-perl.
  * Fedora: `dnf install python2-pillow  libjpeg-turbo-utils  pygtk2 pygtk2-libglade  ImageMagick  and perl-Image-ExifTool python3-pillow-tk`.
 
 The specific external programs required are:
+
  * `jpegtran` to crop jpeg images (debian package: libjpeg-turbo-progs or libjpeg-progs)
  * `exiftool` to clear the EXIF rotation flag from jpeg output images (debian package: libimage-exiftool-perl)
  * `convert` to rotate and crop other image types (debian package: imagemagick or graphicsmagick-imagemagick-compat)
  * `magick` on Windows (download from ImageMagick and install)
 
-## INSTALLATION
+## Installation
 
 Although there are packages in the making, for a system-wide install, first make sure
 prerequisites are met for your system and the "flavor" of cropgui you want to install.
@@ -88,6 +114,6 @@ The author (@jepler) is not actively developing this project.
 Issues and pull requests are not likely to be acted on.
 I would be interested in passing this project to a new maintainer.
 
+## License
 
-## LICENSE
 cropgui is available under the terms of the GNU GPL version 2 or later.
