@@ -51,8 +51,8 @@ upper-left corner must be at a multiple of the iMCU blocks.
    line, or right-click for **Create vertex point** / **Reset**.
 3. Vertices can be dragged freely so the cut follows page edges or irregular
    shapes. Zoom is preserved when you move to the next image.
-4. In **Settings**, choose whether missing areas on non-vertical cuts are filled
-   with a solid color or left transparent (PNG).
+4. Choose **Fill with transparency (PNG)** or a solid **Split fill color**
+   (shown beside the crop details when the cut has vertices).
 
 ## Keyboard shortcuts (GTK)
 

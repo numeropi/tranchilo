@@ -150,8 +150,9 @@ class DragManager(DragManagerBase):
         reset = gtk.MenuItem.new_with_label("Reset")
         reset.connect('activate', lambda *a: self.split_reset())
         menu.append(reset)
-        # Eyedropper only when an intermediate vertex exists (>2 points).
-        if len(self.split_points) > 2:
+        # Eyedropper only with intermediate vertices and solid-colour fill.
+        if (len(self.split_points) > 2
+                and self.g.settings.get("split_fill_missing", True)):
             define = gtk.MenuItem.new_with_label("Define fill colour")
             define.connect('activate', lambda *a: self.start_fill_color_pick())
             menu.append(define)
@@ -609,10 +610,11 @@ class App:
             return
 
         self.split_fill_check = gtk.CheckButton.new_with_label(
-            _("Fill missing areas if split line is not vertical")
+            _("Fill with transparency (PNG)")
         )
+        # Stored setting is inverted: split_fill_missing=True means solid colour.
         self.split_fill_check.set_active(
-            self.settings.get("split_fill_missing", True))
+            not self.settings.get("split_fill_missing", True))
         self.split_fill_check.connect(
             "toggled", self.on_split_fill_check_toggled)
 
@@ -705,19 +707,19 @@ class App:
         table = self['table1']
         if show:
             # Avoid feedback loops while syncing from settings/override.
+            # Checkbox is inverted vs stored split_fill_missing (solid fill).
+            transparent = not self.settings.get("split_fill_missing", True)
             self.split_fill_check.handler_block_by_func(
                 self.on_split_fill_check_toggled)
             try:
-                self.split_fill_check.set_active(
-                    self.settings.get("split_fill_missing", True))
+                self.split_fill_check.set_active(transparent)
             finally:
                 self.split_fill_check.handler_unblock_by_func(
                     self.on_split_fill_check_toggled)
             self._sync_split_fill_color_button()
             # Children stay invisible under no_show_all unless shown here.
             self.split_fill_check.show()
-            self.split_fill_color_label.show()
-            self.split_fill_color_btn.show()
+            self._update_split_fill_color_visibility(transparent)
             bar.show()
             if details_row is not None:
                 details_row.show()
@@ -729,9 +731,27 @@ class App:
                 else:
                     details_row.hide()
 
+    def _update_split_fill_color_visibility(self, transparent):
+        """Hide fill-colour controls while transparency mode is on."""
+        label = getattr(self, 'split_fill_color_label', None)
+        btn = getattr(self, 'split_fill_color_btn', None)
+        if transparent:
+            if label is not None:
+                label.hide()
+            if btn is not None:
+                btn.hide()
+        else:
+            if label is not None:
+                label.show()
+            if btn is not None:
+                btn.show()
+
     def on_split_fill_check_toggled(self, btn):
-        self.settings["split_fill_missing"] = btn.get_active()
+        # Checked = transparency PNG; stored flag is the opposite (solid fill).
+        transparent = btn.get_active()
+        self.settings["split_fill_missing"] = not transparent
         save_settings(self.settings)
+        self._update_split_fill_color_visibility(transparent)
 
     def on_split_fill_color_set(self, btn):
         rgba = btn.get_rgba()
@@ -1085,9 +1105,10 @@ class App:
         box.pack_start(split_sep, False, False, 4)
 
         fill_check = gtk.CheckButton.new_with_label(
-            _("Fill missing areas if split line is not vertica (will create .png filling with transparent background)")
+            _("Fill with transparency (PNG)")
         )
-        fill_check.set_active(self.settings.get("split_fill_missing", True))
+        # Inverted vs stored split_fill_missing (True = solid colour fill).
+        fill_check.set_active(not self.settings.get("split_fill_missing", True))
         box.pack_start(fill_check, False, False, 0)
 
         color_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1103,10 +1124,17 @@ class App:
         color_box.pack_start(color_btn, False, False, 0)
         box.pack_start(color_box, False, False, 0)
 
+        def on_fill_check_toggled(btn):
+            color_box.set_sensitive(not btn.get_active())
+            color_box.set_visible(not btn.get_active())
+
+        fill_check.connect("toggled", on_fill_check_toggled)
+        on_fill_check_toggled(fill_check)
+
         split_hint = gtk.Label(
-            label=_("When enabled, missing areas are filled with the color "
-                    "above so each half stays rectangular. When disabled, "
-                    "missing areas stay transparent (PNG).")
+            label=_("When enabled, missing areas stay transparent (PNG). "
+                    "When disabled, they are filled with the colour below "
+                    "so each half stays rectangular.")
         )
         split_hint.set_line_wrap(True)
         split_hint.set_xalign(0)
@@ -1114,12 +1142,14 @@ class App:
         box.pack_start(split_hint, False, False, 0)
 
         dialog.show_all()
+        on_fill_check_toggled(fill_check)
         response = dialog.run()
         if response == gtk.ResponseType.OK:
             self.settings["crop_subdir"] = crop_check.get_active()
             active = compress_combo.get_active_id() or "preserve"
             self.settings["compress"] = active
-            self.settings["split_fill_missing"] = fill_check.get_active()
+            # Checked = transparency → split_fill_missing False (no solid fill).
+            self.settings["split_fill_missing"] = not fill_check.get_active()
             rgba = color_btn.get_rgba()
             self.settings["split_fill_color"] = format_hex_color(
                 round(rgba.red * 255),
