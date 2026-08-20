@@ -41,6 +41,17 @@ APP_FORGE_URL = "https://codeberg.org/jepler/cropgui"
 APP_AUTHORS = [
     "Jeff Epler <jepler@unpythonic.net>",
 ]
+APP_CONTRIBUTORS = [
+    "Kapis <kapis@riseup.net>",
+    "Onno Garms",
+    "Conrad Hughes",
+    "Reuben Peterkin",
+    "Rafael Schouten",
+    "Piotr Beling",
+    "Jakub Wilk",
+    "Jing Wang",
+    "and others — see git history",
+]
 
 # otherwise, on hardy the user is shown spurious "[application] closed
 # unexpectedly" messages but denied the ability to actually "report [the]
@@ -1041,6 +1052,7 @@ class App:
         dialog.set_website(APP_FORGE_URL)
         dialog.set_website_label(APP_FORGE_URL)
         dialog.set_authors(APP_AUTHORS)
+        dialog.add_credit_section(_("Contributors"), APP_CONTRIBUTORS)
         dialog.set_license_type(gtk.License.GPL_2_0)
         logo = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "cropgui.png")
