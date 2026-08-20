@@ -381,10 +381,12 @@ class CropTask(object):
                 self.log.log(_("Cropped to %s") % shortname)
 
     def _split_polygon_side(self, cropped, polygon, fill_rgb, empty=False):
-        """Return one side of a split as a full-size rectangular image.
+        """Return one side of a split as a rectangular image.
 
         With empty=False, missing pixels use fill_rgb.
         With empty=True, missing pixels are transparent (RGBA).
+        The result is still the full cropped.size; callers may crop it
+        to the split bounding box.
         """
         mask = Image.new('1', cropped.size, 0)
         ImageDraw.Draw(mask).polygon(polygon, fill=1)
@@ -430,8 +432,9 @@ class CropTask(object):
         split_points is a sequence of (x, y) fractions of width/height (0..1),
         ordered top-to-bottom, defining the cut polyline.
         For non-vertical cuts, missing areas are filled with split_fill_color
-        (or left transparent when split_fill is False) so each side stays
-        rectangular at the full crop size.
+        (or left transparent when split_fill is False). Each side is cropped
+        to the split bounding box: A is only as wide as the rightmost vertex,
+        B starts at the leftmost vertex.
         """
         try:
             cropped = Image.open(target)
@@ -500,6 +503,8 @@ class CropTask(object):
                 )
             out_a, out_b = target_a, target_b
         else:
+            min_x = min(xs)
+            max_x = max(xs)
             left = self._split_polygon_side(
                 cropped, [(0, 0)] + pts + [(0, y1)],
                 fill_rgb, empty=not split_fill)
@@ -509,6 +514,10 @@ class CropTask(object):
             if left is None or right is None:
                 self.log.log(_("Split failed: empty region after diagonal cut"))
                 return
+            # Tight bounding boxes: A only to the rightmost vertex, B from
+            # the leftmost vertex (fill does not use the full crop width).
+            left = left.crop((0, 0, max_x + 1, height))
+            right = right.crop((min_x, 0, width, height))
             out_a = self._save_split_image(left, target_a, cropped)
             out_b = self._save_split_image(right, target_b, cropped)
 
