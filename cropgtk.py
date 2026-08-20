@@ -97,12 +97,6 @@ class DragManager(DragManagerBase):
         zoom_out_btn = g['toolbutton_zoom_out']
         if zoom_out_btn is not None:
             zoom_out_btn.connect('clicked', lambda *a: self.zoom("out"))
-        open_btn = g['toolbutton_open']
-        if open_btn is not None:
-            open_btn.connect('clicked', self.request_open)
-        open_dir_btn = g['toolbutton_open_dir']
-        if open_dir_btn is not None:
-            open_dir_btn.connect('clicked', self.request_open_dir)
         settings_btn = g['toolbutton_settings']
         if settings_btn is not None:
             settings_btn.connect('clicked', g.show_settings)
@@ -143,7 +137,9 @@ class DragManager(DragManagerBase):
         DRAG_BR: gdk.Cursor(gdk.CursorType.BOTTOM_RIGHT_CORNER),
         DRAG_T: gdk.Cursor(gdk.CursorType.TOP_SIDE),
         DRAG_B: gdk.Cursor(gdk.CursorType.BOTTOM_SIDE),
-        DRAG_C: gdk.Cursor(gdk.CursorType.FLEUR)}
+        DRAG_C: gdk.Cursor(gdk.CursorType.FLEUR),
+        DRAG_SPLIT_T: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW),
+        DRAG_SPLIT_B: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW)}
 
     def idle_motion(self, x, y):
         i = self.g['image1']
@@ -408,6 +404,7 @@ class App:
         self.builder.add_from_file(gladefile)
         #self.glade = gtk.glade.XML(gladefile)
         self.drag = DragManager(self)
+        self.setup_open_control()
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
@@ -418,6 +415,38 @@ class App:
 
     def __getitem__(self, name):
         return self.builder.get_object(name)
+
+    def setup_open_control(self):
+        """Single Open button + mode combo (Open File / Open Directory)."""
+        button = self['button_open']
+        combo = self['combobox_open_mode']
+        if button is None or combo is None:
+            return
+        icon = gtk.Image.new_from_icon_name("document-open", gtk.IconSize.BUTTON)
+        button.set_image(icon)
+        button.set_always_show_image(True)
+        # Avoid duplicating items if builder is reloaded.
+        if combo.get_model() is None or len(combo.get_model()) == 0:
+            combo.append_text(_("Open File"))
+            combo.append_text(_("Open Directory"))
+        combo.set_active(0)
+        combo.connect("changed", self.on_open_mode_changed)
+        self.on_open_mode_changed(combo)
+        button.connect("clicked", self.on_open_clicked)
+
+    def on_open_mode_changed(self, combo):
+        icon_name = "folder-open" if combo.get_active() == 1 else "document-open"
+        button = self['button_open']
+        if button is not None:
+            button.set_image(
+                gtk.Image.new_from_icon_name(icon_name, gtk.IconSize.BUTTON))
+
+    def on_open_clicked(self, *args):
+        combo = self['combobox_open_mode']
+        if combo is not None and combo.get_active() == 1:
+            self.drag.request_open_dir()
+        else:
+            self.drag.request_open()
 
     def choose_files(self):
         if self.filechooser is None:
@@ -684,6 +713,8 @@ class App:
                     rotation=drag.rotation,
                     target=target,
                     split=bool(drag.split_mode),
+                    split_top=drag.split_top,
+                    split_bottom=drag.split_bottom,
                 ))
                 cropped_any_image = True
             if v == -1: break # user closed app

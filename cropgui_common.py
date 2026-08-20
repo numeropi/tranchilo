@@ -37,8 +37,9 @@ def _(s): return s  # TODO: i18n
     DRAG_NONE,
     DRAG_TL, DRAG_T, DRAG_TR,
     DRAG_L,  DRAG_C, DRAG_R,
-    DRAG_BL, DRAG_B, DRAG_BR
-) = list(range(10))
+    DRAG_BL, DRAG_B, DRAG_BR,
+    DRAG_SPLIT_T, DRAG_SPLIT_B,
+) = list(range(12))
 
 
 POPULAR_FORMATS = ((1, 1), (4, 3), (3, 2), (16, 9))
@@ -188,8 +189,9 @@ ncpus = ncpus()
 
 CropRequest = namedtuple(
     "CropRequest",
-    ["image", "image_name", "corners", "rotation", "target", "split"],
-    defaults=(False,),
+    ["image", "image_name", "corners", "rotation", "target", "split",
+     "split_top", "split_bottom"],
+    defaults=(False, 0.5, 0.5),
 )
 
 
@@ -280,12 +282,54 @@ class CropTask(object):
                 stderr=subprocess.DEVNULL,
             )
             if task.split:
-                self.split_cropped(target, image)
+                self.split_cropped(
+                    target, image, task.split_top, task.split_bottom)
             else:
                 self.log.log(_("Cropped to %s") % shortname)
 
-    def split_cropped(self, target, source_image):
-        """Split a cropped image into left (-A) and right (-B), then remove target."""
+    def _split_fill(self, mode):
+        if mode == 'RGBA':
+            return (255, 255, 255, 255)
+        if mode == 'RGB':
+            return (255, 255, 255)
+        if mode == 'L':
+            return 255
+        if mode == 'LA':
+            return (255, 255)
+        return 0
+
+    def _split_polygon_side(self, cropped, polygon):
+        """Return the image side defined by polygon, cropped to its bbox."""
+        mask = Image.new('1', cropped.size, 0)
+        ImageDraw.Draw(mask).polygon(polygon, fill=1)
+        fill = self._split_fill(cropped.mode)
+        side = Image.new(cropped.mode, cropped.size, fill)
+        side.paste(cropped, mask=mask)
+        bbox = mask.getbbox()
+        if bbox is None:
+            return None
+        return side.crop(bbox)
+
+    def _save_split_image(self, image, path, source):
+        ext = os.path.splitext(path)[1].lower()
+        kwargs = {}
+        if ext in ('.jpg', '.jpeg'):
+            kwargs['quality'] = 95
+            if 'exif' in getattr(source, 'info', {}):
+                kwargs['exif'] = source.info['exif']
+        image.save(path, **kwargs)
+        subprocess.call(
+            ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def split_cropped(self, target, source_image, split_top=0.5, split_bottom=0.5):
+        """Split a cropped image into left (-A) and right (-B), then remove target.
+
+        split_top / split_bottom are horizontal positions as fractions of width
+        (0..1) at the top and bottom edges; they may differ for a diagonal cut.
+        """
         try:
             cropped = Image.open(target)
         except IOError as detail:
@@ -293,45 +337,64 @@ class CropTask(object):
             return
 
         width, height = cropped.size
-        round_x, _round_y = image_round(cropped)
-        mid = width // 2
-        if round_x > 1:
-            mid = (mid // round_x) * round_x
-        if mid <= 0 or mid >= width:
-            self.log.log(_("Split failed: crop region is too narrow"))
-            return
+        x_top = int(round(width * clamp(split_top, 0.0, 1.0)))
+        x_bottom = int(round(width * clamp(split_bottom, 0.0, 1.0)))
+        x_top = clamp(x_top, 0, width)
+        x_bottom = clamp(x_bottom, 0, width)
 
         target_a, target_b = split_output_names(target)
         is_jpeg = cropped.format in ("JPEG", "MPO") or source_image.format in ("JPEG", "MPO")
+        vertical = abs(x_top - x_bottom) <= 1
+        mid = (x_top + x_bottom) // 2
 
-        for path, cropspec in (
-            (target_a, ("%dfx%df+0+0" if is_jpeg else "%dx%d+0+0") % (mid, height)),
-            (target_b, ("%dfx%df+%d+0" if is_jpeg else "%dx%d+%d+0") % (width - mid, height, mid)),
-        ):
-            if is_jpeg:
-                command = ["nice", "jpegtran"]
-                if platform.system() == 'Windows':
-                    command = ["jpegtran"]
-                command += [
-                    "-copy", "all",
-                    "-crop", cropspec,
-                    "-outfile", path,
-                    target,
-                ]
-            else:
-                command = ["nice", "convert"]
-                if platform.system() == 'Windows':
-                    command = ["magick"]
-                command += [
-                    target, "-crop", cropspec, '+repage',
-                ] + imagemagick_compress_args(cropped, self.compress_mode) + [path]
-            print(" ".join(command))
-            subprocess.call(command)
-            subprocess.call(
-                ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", path],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+        # Fast lossless path only for a vertical cut (jpegtran / convert crop).
+        if vertical:
+            round_x, _round_y = image_round(cropped)
+            if round_x > 1:
+                mid = (mid // round_x) * round_x
+            if mid <= 0 or mid >= width:
+                self.log.log(_("Split failed: crop region is too narrow"))
+                return
+
+            for path, cropspec in (
+                (target_a, ("%dfx%df+0+0" if is_jpeg else "%dx%d+0+0") % (mid, height)),
+                (target_b, ("%dfx%df+%d+0" if is_jpeg else "%dx%d+%d+0") % (width - mid, height, mid)),
+            ):
+                if is_jpeg:
+                    command = ["nice", "jpegtran"]
+                    if platform.system() == 'Windows':
+                        command = ["jpegtran"]
+                    command += [
+                        "-copy", "all",
+                        "-crop", cropspec,
+                        "-outfile", path,
+                        target,
+                    ]
+                else:
+                    command = ["nice", "convert"]
+                    if platform.system() == 'Windows':
+                        command = ["magick"]
+                    command += [
+                        target, "-crop", cropspec, '+repage',
+                    ] + imagemagick_compress_args(cropped, self.compress_mode) + [path]
+                print(" ".join(command))
+                subprocess.call(command)
+                subprocess.call(
+                    ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        else:
+            y1 = height - 1
+            left = self._split_polygon_side(
+                cropped, [(0, 0), (x_top, 0), (x_bottom, y1), (0, y1)])
+            right = self._split_polygon_side(
+                cropped, [(x_top, 0), (width - 1, 0), (width - 1, y1), (x_bottom, y1)])
+            if left is None or right is None:
+                self.log.log(_("Split failed: empty region after diagonal cut"))
+                return
+            self._save_split_image(left, target_a, cropped)
+            self._save_split_image(right, target_b, cropped)
 
         try:
             os.remove(target)
@@ -358,6 +421,9 @@ class DragManagerBase(object):
         self.prev_top = self.prev_bottom = 0
         self.prev_left = self.prev_right = 0
         self.split_mode = False
+        self.split_top = 0.5
+        self.split_bottom = 0.5
+        self._split_handle_radius = 8
 
     def save_prev_crop(self):
         self.prev_w = self.w
@@ -525,14 +591,35 @@ class DragManagerBase(object):
             image = Image.composite(image, self.xor, mask)
 
         if self.split_mode:
-            mx = (l + r) // 2
+            (xt, yt), (xb, yb) = self._split_screen_ends()
             draw = ImageDraw.Draw(image)
             red = {'RGB': (255, 0, 0), 'RGBA': (255, 0, 0, 255)}.get(
                 image.mode, 255)
-            draw.line([mx, t, mx, b], fill=red)
+            draw.line([xt, yt, xb, yb], fill=red, width=2)
+            rad = self._split_handle_radius
+            for cx, cy in ((xt, yt), (xb, yb)):
+                draw.ellipse(
+                    [cx - rad, cy - rad, cx + rad, cy + rad],
+                    fill=red, outline=red)
         return image
 
+    def _split_screen_ends(self):
+        """Return ((x_top, y_top), (x_bottom, y_bottom)) in display coords."""
+        t, l, r, b = self.get_screencorners()
+        w = max(r - l, 1)
+        xt = l + int(round(w * self.split_top))
+        xb = l + int(round(w * self.split_bottom))
+        return (xt, t), (xb, b)
+
     def classify(self, x, y):
+        if self.split_mode:
+            (xt, yt), (xb, yb) = self._split_screen_ends()
+            rad2 = (self._split_handle_radius + 4) ** 2
+            if (x - xt) ** 2 + (y - yt) ** 2 <= rad2:
+                return DRAG_SPLIT_T
+            if (x - xb) ** 2 + (y - yb) ** 2 <= rad2:
+                return DRAG_SPLIT_B
+
         t, l, r, b = self.get_screencorners()
         dx = (r - l) / 4
         dy = (b - t) / 4
@@ -564,7 +651,9 @@ class DragManagerBase(object):
         DRAG_BR: 'bottom_right_corner',
         DRAG_T: 'top_side',
         DRAG_B: 'bottom_side',
-        DRAG_C: 'fleur'}
+        DRAG_C: 'fleur',
+        DRAG_SPLIT_T: 'sb_h_double_arrow',
+        DRAG_SPLIT_B: 'sb_h_double_arrow'}
 
     def drag_start(self, x, y, fixed=False):
         self.x0 = x
@@ -573,6 +662,8 @@ class DragManagerBase(object):
         self.l0 = self.left
         self.r0 = self.right
         self.b0 = self.bottom
+        self.split_top0 = self.split_top
+        self.split_bottom0 = self.split_bottom
         self.state = self.classify(x, y)
         if self.state in (DRAG_TL, DRAG_TR, DRAG_BL, DRAG_BR):
             self.fixed_ratio = fixed
@@ -582,6 +673,18 @@ class DragManagerBase(object):
             self.fixed_ratio = False
 
     def drag_continue(self, x, y):
+        if self.state in (DRAG_SPLIT_T, DRAG_SPLIT_B):
+            _, l, r, _ = self.get_corners()
+            width = float(max(r - l, 1))
+            dx = (x - self.x0) * int(self.scale)
+            delta = dx / width
+            if self.state == DRAG_SPLIT_T:
+                self.split_top = clamp(self.split_top0 + delta, 0.0, 1.0)
+            else:
+                self.split_bottom = clamp(self.split_bottom0 + delta, 0.0, 1.0)
+            self.render()
+            return
+
         dx = (x - self.x0) * int(self.scale)
         dy = (y - self.y0) * int(self.scale)
         if self.fixed_ratio:

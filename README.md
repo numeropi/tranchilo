@@ -36,6 +36,7 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | --- | --- |
 | `Ctrl+O` | Open File |
 | `Ctrl+D` | Open Directory |
+| Open button | Opens using the selected mode (Open File / Open Directory) |
 | `Ctrl+C` / `Enter` | Crop (save) |
 | `Escape` / `Right` / `n` | Next image (when available) |
 | `Left` | Previous image (when available) |
