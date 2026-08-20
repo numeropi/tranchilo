@@ -288,19 +288,17 @@ class DragManagerBase(object):
     def save_prev_crop(self):
         self.prev_w = self.w
         self.prev_h = self.h
-        self.prev_top = self.top
-        self.prev_bottom = self.bottom
-        self.prev_left = self.left
-        self.prev_right = self.right
+        self.prev_top = getattr(self, 'top', 0)
+        self.prev_bottom = getattr(self, 'bottom', 0)
+        self.prev_left = getattr(self, 'left', 0)
+        self.prev_right = getattr(self, 'right', 0)
 
     def set_image(self, image):
         if image is None:
-            # XXX Why are left,right,bottom deleted?
-            if hasattr(self, 'left'): del self.left
-            if hasattr(self, 'right'): del self.right
-            if hasattr(self, 'bottom'): del self.bottom
             if hasattr(self, 'blurred'): del self.blurred
             if hasattr(self, 'xor'): del self.xor
+            self.left = self.right = self.top = self.bottom = 0
+            self.w = self.h = 0
             self._image = None
         else:
             self._orig_image = image.copy()

@@ -77,6 +77,9 @@ class DragManager(DragManagerBase):
         g['toolbutton2'].connect('clicked', self.escape)
         g['toolbutton3'].connect('clicked', self.ccw)
         g['toolbutton4'].connect('clicked', self.cw)
+        open_btn = g['toolbutton_open']
+        if open_btn is not None:
+            open_btn.connect('clicked', self.request_open)
         settings_btn = g['toolbutton_settings']
         if settings_btn is not None:
             settings_btn.connect('clicked', g.show_settings)
@@ -90,12 +93,16 @@ class DragManager(DragManagerBase):
         return event.x, event.y
 
     def press(self, w, event):
+        if self.image is None:
+            return
         if event.type == gdk.EventType._2BUTTON_PRESS:
             return self.done()
         x, y = self.coords(event)
         self.drag_start(x, y, event.state & gdk.ModifierType.SHIFT_MASK)
 
     def motion(self, w, event):
+        if self.image is None:
+            return
         x, y = self.coords(event)
         if event.state & gdk.ModifierType.BUTTON1_MASK:
             self.drag_continue(x, y)
@@ -116,7 +123,8 @@ class DragManager(DragManagerBase):
 
     def idle_motion(self, x, y):
         i = self.g['image1']
-        if not i: return
+        if not i or self.image is None:
+            return
         if self.busy: cursor = self.idle_cursor
         else:
             what = self.classify(x, y)
@@ -124,6 +132,8 @@ class DragManager(DragManagerBase):
 #        i.window.set_cursor(cursor)
 
     def release(self, w, event):
+        if self.image is None:
+            return
         x, y = self.coords(event)
         self.drag_end(x, y)
 
@@ -141,6 +151,10 @@ class DragManager(DragManagerBase):
 
     def previous(self, *args):
         self.result = 3
+        self.loop.quit()
+
+    def request_open(self, *args):
+        self.result = 4
         self.loop.quit()
 
     def close(self, *args):
@@ -320,10 +334,26 @@ class App:
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
+        self.filechooser = None
+        self.last_dir = None
         self['window1'].set_title(_("CropGTK"))
 
     def __getitem__(self, name):
         return self.builder.get_object(name)
+
+    def choose_files(self):
+        if self.filechooser is None:
+            self.filechooser = filechooser.Chooser(
+                _("Select images to crop"), self['window1'])
+        files = self.filechooser.run(self.last_dir)
+        if files:
+            self.last_dir = os.path.dirname(files[0])
+        return list(files) if files else []
+
+    def show_idle(self):
+        self.drag.image = None
+        self['window1'].set_title(_("CropGTK"))
+        self.log(_("Open a file to start cropping"))
 
     def show_settings(self, *args):
         dialog = gtk.Dialog(
@@ -406,20 +436,28 @@ class App:
         task = self.task
         prev_name = None
         cropped_any_image = False
-        names = []
-        name_iter = self.image_names()
+        names = list(self.files) if self.files else []
         idx = 0
+        cli_files = bool(self.files)
 
         while True:
-            while idx >= len(names):
-                try:
-                    names.append(next(name_iter))
-                except StopIteration:
-                    break
-            if idx >= len(names):
-                break
             if idx < 0:
                 idx = 0
+
+            if idx >= len(names):
+                self.show_idle()
+                self.set_busy(0)
+                v = self.drag.wait()
+                self.set_busy()
+                if v == -1:
+                    break
+                if v == 4:
+                    new_files = self.choose_files()
+                    if new_files:
+                        idx = len(names)
+                        names.extend(new_files)
+                    continue
+                continue
 
             image_name = names[idx]
             drag.save_prev_crop()
@@ -465,6 +503,12 @@ class App:
                 if v == -1: break      # user closed app
                 if v == 3:             # previous image
                     break
+                if v == 4:             # open more files
+                    new_files = self.choose_files()
+                    if new_files:
+                        names[idx + 1:idx + 1] = new_files
+                    v = 2
+                    continue
                 if v == 0:
                     self.log("Skipped %s" % os.path.basename(image_name))
                     break              # user hit "next" / escape / right
@@ -490,21 +534,9 @@ class App:
                     idx -= 1
                 continue
             idx += 1
-        if not cropped_any_image:
-            raise SystemExit(1)
 
-    def image_names(self):
-        if self.files:
-            yield from self.files
-        else:
-            c = filechooser.Chooser(_("Select images to crop"), self['window1'])
-            lastdir = None
-            while 1:
-                files = c.run(lastdir)
-                if not files: break
-                for i in files:
-                    lastdir = os.path.dirname(i)
-                    yield i
+        if cli_files and not cropped_any_image:
+            raise SystemExit(1)
 
     def output_name(self, image_name, image_type, chooser=False, prev_name=None):
         image_name = os.path.abspath(image_name)
