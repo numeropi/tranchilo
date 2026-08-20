@@ -77,6 +77,9 @@ class DragManager(DragManagerBase):
         g['toolbutton2'].connect('clicked', self.escape)
         g['toolbutton3'].connect('clicked', self.ccw)
         g['toolbutton4'].connect('clicked', self.cw)
+        settings_btn = g['toolbutton_settings']
+        if settings_btn is not None:
+            settings_btn.connect('clicked', g.show_settings)
 
     def ccw(self, event):
         self.rotate_ccw()
@@ -136,6 +139,10 @@ class DragManager(DragManagerBase):
         self.result = 2
         self.loop.quit()
 
+    def previous(self, *args):
+        self.result = 3
+        self.loop.quit()
+
     def close(self, *args):
         self.result = -1
         self.loop.quit()
@@ -186,8 +193,12 @@ class DragManager(DragManagerBase):
 
     # TODO: should the coords be limited to [min..max] here or in set_crop? 
     def key(self, w, e):
+        ctrl = bool(e.state & gdk.ModifierType.CONTROL_MASK)
         if e.keyval == gdk.KEY_Escape: self.escape()
         elif e.keyval == gdk.KEY_Return: self.done()
+        elif e.keyval == gdk.KEY_Left: self.previous()
+        elif e.keyval == gdk.KEY_Right: self.escape()
+        elif ctrl and e.keyval in (gdk.KEY_c, gdk.KEY_C): self.done()
         elif e.string:
             if self.round_right_and_bottom:
                 b_delta = self.round_y
@@ -295,19 +306,85 @@ def get_pointer(widget):
     return window.get_device_position(pointer)
 
 class App:
-    def __init__(self, *, round_right_and_bottom=False, files=[]):
+    def __init__(self, *, round_right_and_bottom=False, crop_subdir=False, files=[]):
         self.round_right_and_bottom = round_right_and_bottom
+        self.settings = load_settings()
+        if crop_subdir:
+            self.settings["crop_subdir"] = True
+        self.crop_subdir = self.settings["crop_subdir"]
         self.files = files
         self.builder = gtk.Builder()
         self.builder.add_from_file(gladefile)
         #self.glade = gtk.glade.XML(gladefile)
         self.drag = DragManager(self)
         self.task = CropTask(self)
+        self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
         self['window1'].set_title(_("CropGTK"))
 
     def __getitem__(self, name):
         return self.builder.get_object(name)
+
+    def show_settings(self, *args):
+        dialog = gtk.Dialog(
+            title=_("Settings"),
+            transient_for=self['window1'],
+            modal=True,
+            destroy_with_parent=True,
+        )
+        dialog.add_button(_("_Cancel"), gtk.ResponseType.CANCEL)
+        dialog.add_button(_("_OK"), gtk.ResponseType.OK)
+        dialog.set_default_response(gtk.ResponseType.OK)
+
+        box = dialog.get_content_area()
+        box.set_spacing(8)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+
+        crop_check = gtk.CheckButton.new_with_label(
+            _("Save crops in a 'crop' subdirectory (keep original filename)")
+        )
+        crop_check.set_active(self.settings.get("crop_subdir", False))
+        box.pack_start(crop_check, False, False, 0)
+
+        compress_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        compress_label = gtk.Label(label=_("Compression (TIFF and other non-JPEG):"))
+        compress_label.set_xalign(0)
+        compress_combo = gtk.ComboBoxText()
+        mode_ids = [m for m, _ in COMPRESS_MODES]
+        for mode, label in COMPRESS_MODES:
+            compress_combo.append(mode, _(label))
+        current = self.settings.get("compress", "preserve")
+        if current in mode_ids:
+            compress_combo.set_active_id(current)
+        else:
+            compress_combo.set_active_id("preserve")
+        compress_box.pack_start(compress_label, False, False, 0)
+        compress_box.pack_start(compress_combo, True, True, 0)
+        box.pack_start(compress_box, False, False, 0)
+
+        hint = gtk.Label(
+            label=_("JPEG files still use lossless jpegtran. "
+                    "'Preserve source' keeps the original TIFF compression.")
+        )
+        hint.set_line_wrap(True)
+        hint.set_xalign(0)
+        hint.get_style_context().add_class("dim-label")
+        box.pack_start(hint, False, False, 0)
+
+        dialog.show_all()
+        response = dialog.run()
+        if response == gtk.ResponseType.OK:
+            self.settings["crop_subdir"] = crop_check.get_active()
+            active = compress_combo.get_active_id() or "preserve"
+            self.settings["compress"] = active
+            self.crop_subdir = self.settings["crop_subdir"]
+            self.task.compress_mode = self.settings["compress"]
+            save_settings(self.settings)
+            self.log(_("Settings saved"))
+        dialog.destroy()
 
     def log(self, msg):
         s = self['statusbar1']
@@ -329,8 +406,22 @@ class App:
         task = self.task
         prev_name = None
         cropped_any_image = False
+        names = []
+        name_iter = self.image_names()
+        idx = 0
 
-        for image_name in self.image_names():
+        while True:
+            while idx >= len(names):
+                try:
+                    names.append(next(name_iter))
+                except StopIteration:
+                    break
+            if idx >= len(names):
+                break
+            if idx < 0:
+                idx = 0
+
+            image_name = names[idx]
             drag.save_prev_crop()
             drag.round_right_and_bottom = self.round_right_and_bottom
             self['window1'].set_title(
@@ -354,6 +445,7 @@ class App:
                 m.show()
                 m.run()
                 m.destroy()
+                idx += 1
                 continue
             image_type = image.format.lower() if image.format else "png"
             drag.image = thumbnail
@@ -371,9 +463,11 @@ class App:
                 v = self.drag.wait()
                 self.set_busy()
                 if v == -1: break      # user closed app
+                if v == 3:             # previous image
+                    break
                 if v == 0:
                     self.log("Skipped %s" % os.path.basename(image_name))
-                    continue           # user hit "next" / escape
+                    break              # user hit "next" / escape / right
                 if v == 2: # save but stick with this image
                     target = self.output_name(image_name,image_type,True,prev_name)
                     prev_name = target
@@ -391,6 +485,11 @@ class App:
                 ))
                 cropped_any_image = True
             if v == -1: break # user closed app
+            if v == 3:
+                if idx > 0:
+                    idx -= 1
+                continue
+            idx += 1
         if not cropped_any_image:
             raise SystemExit(1)
 
@@ -413,6 +512,12 @@ class App:
         if chooser and prev_name is not None:
             d = os.path.dirname(prev_name)
             j = os.path.basename(prev_name)
+        elif self.crop_subdir:
+            d = os.path.join(os.path.dirname(image_name), "crop")
+            j = i
+            if os.access(os.path.dirname(image_name), os.W_OK) and not chooser:
+                os.makedirs(d, exist_ok=True)
+                return os.path.join(d, j)
         else:
             d = os.path.dirname(image_name)
             j = os.path.splitext(i)[0]
@@ -424,7 +529,12 @@ class App:
             self.dirchooser = filechooser.DirChooser(title, self['window1'])
         else:
             self.dirchooser.set_title(title)
-        self.dirchooser.set_current_folder(d if os.access(d, os.W_OK) else desktop_name())
+        folder = d if os.access(d, os.W_OK) or (
+            self.crop_subdir and os.access(os.path.dirname(image_name), os.W_OK)
+        ) else desktop_name()
+        if self.crop_subdir and folder == d:
+            os.makedirs(d, exist_ok=True)
+        self.dirchooser.set_current_folder(folder)
         self.dirchooser.set_current_name(j)
         r = self.dirchooser.run()
         if not r: return ''
@@ -438,10 +548,16 @@ class App:
 
 parser = argparse.ArgumentParser(description="Losslessly crop images")
 parser.add_argument("-round-rb", default=False, action="store_true", dest="round_right_and_bottom", help="Round the right and bottom coordinates to MCU boundaries")
+parser.add_argument("--crop-subdir", default=False, action="store_true",
+                    help="Write crops into a 'crop' subdirectory, keeping the original filename")
 parser.add_argument('files', metavar='FILE', nargs='*', type=str, help="Files to be cropped")
 args = parser.parse_args()
 
-app = App(round_right_and_bottom=args.round_right_and_bottom, files=args.files)
+app = App(
+    round_right_and_bottom=args.round_right_and_bottom,
+    crop_subdir=args.crop_subdir,
+    files=args.files,
+)
 try:
     app.run()
 finally:

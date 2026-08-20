@@ -91,6 +91,94 @@ def get_cropspec(image, corners, rotation):
         return "%dx%d+%d+%d" % (w, h, l, t)
 
 
+# Map Pillow TIFF compression names to ImageMagick -compress values.
+# Without this, convert writes uncompressed TIFFs that are many times larger
+# than JPEG-compressed sources.
+_IMAGEMAGICK_COMPRESS = {
+    "jpeg": "JPEG",
+    "tiff_jpeg": "JPEG",
+    "lzw": "LZW",
+    "tiff_lzw": "LZW",
+    "packbits": "RLE",
+    "tiff_adobe_deflate": "Zip",
+    "tiff_deflate": "Zip",
+    "deflate": "Zip",
+    "ccitt_group4": "Group4",
+    "group4": "Group4",
+    "ccitt_group3": "Fax",
+}
+
+# Modes shown in Settings (value -> label). "preserve" copies from the source.
+COMPRESS_MODES = (
+    ("preserve", "Preserve source"),
+    ("none", "None (uncompressed)"),
+    ("JPEG", "JPEG"),
+    ("LZW", "LZW"),
+    ("Zip", "Zip"),
+    ("RLE", "RLE"),
+    ("Group4", "Group4"),
+)
+
+_CONFIG_DIR = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+    "cropgui",
+)
+_CONFIG_FILE = os.path.join(_CONFIG_DIR, "settings.ini")
+
+DEFAULT_SETTINGS = {
+    "crop_subdir": False,
+    "compress": "preserve",
+}
+
+
+def load_settings():
+    """Load persistent settings from ~/.config/cropgui/settings.ini."""
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        import configparser
+        cp = configparser.ConfigParser()
+        if not cp.read(_CONFIG_FILE):
+            return settings
+        if cp.has_section("cropgui"):
+            settings["crop_subdir"] = cp.getboolean(
+                "cropgui", "crop_subdir", fallback=settings["crop_subdir"]
+            )
+            compress = cp.get("cropgui", "compress", fallback=settings["compress"])
+            if compress in dict(COMPRESS_MODES):
+                settings["compress"] = compress
+    except Exception:
+        pass
+    return settings
+
+
+def save_settings(settings):
+    """Write settings to ~/.config/cropgui/settings.ini."""
+    import configparser
+    cp = configparser.ConfigParser()
+    cp["cropgui"] = {
+        "crop_subdir": "true" if settings.get("crop_subdir") else "false",
+        "compress": settings.get("compress", DEFAULT_SETTINGS["compress"]),
+    }
+    os.makedirs(_CONFIG_DIR, exist_ok=True)
+    with open(_CONFIG_FILE, "w") as f:
+        cp.write(f)
+
+
+def imagemagick_compress_args(image, mode="preserve"):
+    """Return ImageMagick -compress args according to settings mode."""
+    if mode == "none":
+        return ["-compress", "None"]
+    if mode and mode != "preserve":
+        return ["-compress", mode]
+    compression = (getattr(image, "info", None) or {}).get("compression")
+    if not compression:
+        return []
+    magick = _IMAGEMAGICK_COMPRESS.get(str(compression).lower())
+    if not magick:
+        return []
+    return ["-compress", magick]
+
+
 def ncpus():
     if os.path.exists("/proc/cpuinfo"):
         return open("/proc/cpuinfo").read().count("bogomips") or 1
@@ -107,6 +195,7 @@ CropRequest = namedtuple(
 class CropTask(object):
     def __init__(self, log):
         self.log = log
+        self.compress_mode = DEFAULT_SETTINGS["compress"]
         self.tasks = queue.Queue()
         self.threads = set(self.create_task() for i in range(ncpus))
         for t in self.threads: t.start()
@@ -172,7 +261,9 @@ class CropTask(object):
                 if platform.system() == 'Windows': command = ["magick"]
                 if rotation != "none":
                     command += ["-rotate", rotation]
-                command += [image_name, "-crop", cropspec, '+repage', target]
+                command += [
+                    image_name, "-crop", cropspec, '+repage',
+                ] + imagemagick_compress_args(image, self.compress_mode) + [target]
 
             print(" ".join(command))
             subprocess.call(command)
