@@ -176,18 +176,22 @@ class DragManager(DragManagerBase):
         win = i.get_window() if i and hasattr(i, 'get_window') else None
         if win is not None:
             win.set_cursor(self._color_picker_cursor())
-        self.g.log(_("Click the image to pick the split fill colour (Esc to cancel)"))
+        self.g.log(_("Click to set fill colour, Esc for default (Settings)"))
 
     def cancel_fill_color_pick(self):
         if not self.picking_fill_color:
             return
         self.picking_fill_color = False
+        # Discard any eyedropper choice and restore the Settings default.
+        self.split_fill_color_override = None
+        if hasattr(self.g, '_sync_split_fill_color_button'):
+            self.g._sync_split_fill_color_button()
         i = self.g['image1']
         if i:
             pointer = get_pointer(i)
             if pointer is not None:
                 self.idle_motion(pointer.x, pointer.y)
-        self.g.log("")
+        self.g.log(_("Split fill colour reset to Settings default"))
 
     def apply_fill_color_at(self, x, y):
         rgb = self.sample_image_color(x, y)
@@ -197,8 +201,8 @@ class DragManager(DragManagerBase):
         self.picking_fill_color = False
         self.g.log(_("Split fill colour for this image: %s")
                    % self.split_fill_color_override)
-        if hasattr(self.g, 'update_split_fill_bar'):
-            self.g.update_split_fill_bar()
+        if hasattr(self.g, 'preview_split_fill_color'):
+            self.g.preview_split_fill_color(rgb)
         i = self.g['image1']
         if i:
             pointer = get_pointer(i)
@@ -236,10 +240,14 @@ class DragManager(DragManagerBase):
         box = self.g['eventbox1']
         if not i or self.image is None:
             return
+        if self.picking_fill_color:
+            rgb = self.sample_image_color(x, y)
+            if rgb is not None and hasattr(self.g, 'preview_split_fill_color'):
+                self.g.preview_split_fill_color(rgb)
         hover = self.update_split_hover(x, y)
         tip_widget = box or i
         if tip_widget is not None:
-            if hover and self.split_mode:
+            if hover and self.split_mode and not self.picking_fill_color:
                 tip_widget.set_tooltip_text(self.SPLIT_LINE_TOOLTIP)
             else:
                 tip_widget.set_tooltip_text(None)
@@ -657,7 +665,30 @@ class App:
         )
         rgba = gdk.RGBA()
         rgba.parse(color)
-        self.split_fill_color_btn.set_rgba(rgba)
+        self.split_fill_color_btn.handler_block_by_func(
+            self.on_split_fill_color_set)
+        try:
+            self.split_fill_color_btn.set_rgba(rgba)
+        finally:
+            self.split_fill_color_btn.handler_unblock_by_func(
+                self.on_split_fill_color_set)
+
+    def preview_split_fill_color(self, rgb):
+        """Live-update the fill colour button while eyedropping (no commit)."""
+        if not getattr(self, 'split_fill_color_btn', None):
+            return
+        rgba = gdk.RGBA()
+        rgba.red = rgb[0] / 255.0
+        rgba.green = rgb[1] / 255.0
+        rgba.blue = rgb[2] / 255.0
+        rgba.alpha = 1.0
+        self.split_fill_color_btn.handler_block_by_func(
+            self.on_split_fill_color_set)
+        try:
+            self.split_fill_color_btn.set_rgba(rgba)
+        finally:
+            self.split_fill_color_btn.handler_unblock_by_func(
+                self.on_split_fill_color_set)
 
     def update_split_fill_bar(self):
         """Show fill options left of details when split has intermediate vertices."""
