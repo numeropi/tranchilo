@@ -28,7 +28,6 @@ from PIL import Image
 import cropgui_common
 
 def apply_rotation(rotation, image):
-    print("apply_rotation", rotation)
     if rotation == 3: return image.transpose(Image.ROTATE_180)
     if rotation == 6: return image.transpose(Image.ROTATE_270)
     if rotation == 8: return image.transpose(Image.ROTATE_90)

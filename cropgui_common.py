@@ -267,7 +267,11 @@ class CropTask(object):
 
             print(" ".join(command))
             subprocess.call(command)
-            subprocess.call(["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", target])
+            subprocess.call(
+                ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             self.log.log(_("Cropped to %s") % shortname)
 
 class DragManagerBase(object):
@@ -582,7 +586,6 @@ class DragManagerBase(object):
         if rotation not in (1, 3, 6, 8):
             raise ValueError('Unsupported rotation %r' % rotation)
 
-        print("rotation", self.rotation, "->", rotation)
         self._rotation = rotation
         self.image_or_rotation_changed()
 
@@ -593,14 +596,11 @@ class DragManagerBase(object):
 
 def image_rotation(i):
     if not hasattr(i, '_getexif'):
-        print("no getexif?", type(i), getattr(i, '_getexif', None))
         return 1
     exif = i._getexif()
     if not isinstance(exif, dict):
-        print("not dict?", repr(exif))
         return 1
     result = exif.get(0x112, None)
-    print("image_rotation", result)
     return result or 1
 
 
