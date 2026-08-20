@@ -45,7 +45,9 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `.` / `>` | Rotate right |
 | `h` `j` `k` `l` | Nudge crop left / down / up / right |
 | `H` `J` `K` `L` | Resize crop edges |
-| `z` / `Z` | Zoom in / out |
+| `z` / `Ctrl++` | Zoom in |
+| `Z` / `Ctrl+-` | Zoom out |
+| `Ctrl` + mouse wheel | Zoom in / out |
 
 When more than one image is loaded, the window title shows
 `filename (current/total) - CropGTK`.

@@ -91,6 +91,12 @@ class DragManager(DragManagerBase):
             self.split_mode = split_btn.get_active()
         g['toolbutton3'].connect('clicked', self.ccw)
         g['toolbutton4'].connect('clicked', self.cw)
+        zoom_in_btn = g['toolbutton_zoom_in']
+        if zoom_in_btn is not None:
+            zoom_in_btn.connect('clicked', lambda *a: self.zoom("in"))
+        zoom_out_btn = g['toolbutton_zoom_out']
+        if zoom_out_btn is not None:
+            zoom_out_btn.connect('clicked', lambda *a: self.zoom("out"))
         open_btn = g['toolbutton_open']
         if open_btn is not None:
             open_btn.connect('clicked', self.request_open)
@@ -100,6 +106,7 @@ class DragManager(DragManagerBase):
         settings_btn = g['toolbutton_settings']
         if settings_btn is not None:
             settings_btn.connect('clicked', g.show_settings)
+        i.connect('scroll-event', self.scroll_zoom)
 
     def ccw(self, event):
         self.rotate_ccw()
@@ -192,49 +199,58 @@ class DragManager(DragManagerBase):
         if loop is not None and loop.is_running():
             loop.quit()
 
-    # This does zoom in, in the sense that the GTK window gets twice as big.
-    # What I really want to do is to either 
-    # (a) crop the thumbnail but map the coords back to the original image;
-    # (b) show the image in a scrolled window (see, for example, 
-    #     Gtk.ScrolledWindow); or
-    # (c) see if I can define a viewport to display just the uncropped part 
-    #     of the image.
-    # But this is still useful, in that
-    # (a) in some cases the initial zoom factor could be bigger and still fit, and
-    # (b) the user can move the overly-large window around using the window manager
-    #     to get at any edge.
-    # TODO: although the GUI window automagically increases in size when
-    #       zoom("in") is called, the window doesn't shrink on zoom("out").
-    #       This should probably be fixed.
-    # TODO: it is possible the original image has disappeared.  Open in try/except block.
+    # Zoom changes the display scale (power of 2). The image lives in a
+    # ScrolledWindow so zooming in adds scrollbars instead of growing the window.
     def zoom(self, in_out):
+        if self.image is None or not hasattr(self, 'copy_of_original'):
+            return
         if in_out == "in":
-            if self.scale > 1:
-                new_scale = self.scale // 2;
-            else:
+            if self.scale <= 1:
                 return
+            new_scale = self.scale // 2
         else:
-            new_scale = self.scale * 2;
+            fit = getattr(self, 'fit_scale', None) or self.scale
+            new_scale = self.scale * 2
+            if new_scale > fit:
+                new_scale = fit
+            if new_scale == self.scale:
+                return
 
         # These values get reset below; save and restore them explicitly.
         t, l, r, b = self.top, self.left, self.right, self.bottom
 
-        # In tests, using a copy of the original saved in run() just didn't work
-        # for (at least) rotated images.  So re-open the file.
         image = self.copy_of_original
         # Must reset .w and .h since those may have been "rotated".
         self.w, self.h = image.size
         thumbnail = image.copy()
-        thumbnail.thumbnail((self.w // new_scale, self.h // new_scale))
+        thumbnail.thumbnail((max(1, self.w // new_scale), max(1, self.h // new_scale)))
         self.image = thumbnail
         self.rotation = 1
         rotation = self.original_rotation
-        if rotation in (3,6,8):
+        if rotation in (3, 6, 8):
             while self.rotation != rotation:
                 self.rotate_ccw()
         self.scale = new_scale
         self.set_crop(t, l, r, b)
+        self.g.update_zoom_buttons()
 
+    def scroll_zoom(self, w, event):
+        if self.image is None:
+            return False
+        # Ctrl+wheel zooms; plain wheel scrolls the ScrolledWindow.
+        if not (event.state & gdk.ModifierType.CONTROL_MASK):
+            return False
+        direction = event.direction
+        if direction == gdk.ScrollDirection.UP:
+            self.zoom("in")
+        elif direction == gdk.ScrollDirection.DOWN:
+            self.zoom("out")
+        elif direction == gdk.ScrollDirection.SMOOTH:
+            if event.delta_y < 0:
+                self.zoom("in")
+            elif event.delta_y > 0:
+                self.zoom("out")
+        return True
 
     # TODO: should the coords be limited to [min..max] here or in set_crop? 
     def key(self, w, e):
@@ -260,6 +276,10 @@ class DragManager(DragManagerBase):
             self.request_open()
         elif ctrl and e.keyval in (gdk.KEY_d, gdk.KEY_D):
             self.request_open_dir()
+        elif ctrl and e.keyval in (gdk.KEY_plus, gdk.KEY_equal, gdk.KEY_KP_Add):
+            self.zoom("in")
+        elif ctrl and e.keyval in (gdk.KEY_minus, gdk.KEY_KP_Subtract):
+            self.zoom("out")
         elif e.string:
             if self.round_right_and_bottom:
                 b_delta = self.round_y
@@ -440,6 +460,7 @@ class App:
         self['window1'].set_title(_("CropGTK"))
         self.log(_("Open a file to start cropping"))
         self.update_nav_buttons(0, 0)
+        self.update_zoom_buttons()
 
     def set_image_title(self, image_name, index, total):
         base = os.path.basename(image_name)
@@ -456,6 +477,18 @@ class App:
             prev_btn.set_sensitive(total > 0 and index > 0)
         if next_btn is not None:
             next_btn.set_sensitive(total > 0 and index < total - 1)
+
+    def update_zoom_buttons(self):
+        drag = self.drag
+        zoom_in = self['toolbutton_zoom_in']
+        zoom_out = self['toolbutton_zoom_out']
+        has_image = drag.image is not None
+        scale = getattr(drag, 'scale', 1) or 1
+        fit = getattr(drag, 'fit_scale', scale) or scale
+        if zoom_in is not None:
+            zoom_in.set_sensitive(has_image and scale > 1)
+        if zoom_out is not None:
+            zoom_out.set_sensitive(has_image and scale < fit)
 
     def show_settings(self, *args):
         dialog = gtk.Dialog(
@@ -605,7 +638,9 @@ class App:
             if rotation in (3,6,8):
                 while drag.rotation != rotation:
                     drag.rotate_ccw()
+            drag.fit_scale = scale
             drag.scale = scale
+            self.update_zoom_buttons()
 
             v = 2
             while v == 2:
