@@ -269,6 +269,16 @@ class DragManager(DragManagerBase):
             return
         x, y = self.coords(event)
         self.drag_end(x, y)
+        self.g.update_split_fill_bar()
+
+    def split_create_vertex_at(self, x, y):
+        ok = DragManagerBase.split_create_vertex_at(self, x, y)
+        self.g.update_split_fill_bar()
+        return ok
+
+    def split_reset(self):
+        DragManagerBase.split_reset(self)
+        self.g.update_split_fill_bar()
 
     def done(self, *args):
         self.result = 1
@@ -598,8 +608,8 @@ class App:
         self.split_fill_check.connect(
             "toggled", self.on_split_fill_check_toggled)
 
-        color_label = gtk.Label(label=_("Split fill color:"))
-        color_label.set_xalign(0)
+        self.split_fill_color_label = gtk.Label(label=_("Split fill color:"))
+        self.split_fill_color_label.set_xalign(0)
         self.split_fill_color_btn = gtk.ColorButton()
         self.split_fill_color_btn.set_title(_("Split fill color"))
         self._sync_split_fill_color_button()
@@ -611,9 +621,12 @@ class App:
         self.split_fill_bar.set_margin_start(4)
         self.split_fill_bar.set_valign(gtk.Align.CENTER)
         self.split_fill_bar.pack_start(self.split_fill_check, False, False, 0)
-        self.split_fill_bar.pack_start(color_label, False, False, 0)
+        self.split_fill_bar.pack_start(
+            self.split_fill_color_label, False, False, 0)
         self.split_fill_bar.pack_start(
             self.split_fill_color_btn, False, False, 0)
+        # Keep hidden until an intermediate vertex exists; show children
+        # explicitly in update_split_fill_bar (no_show_all skips them).
         self.split_fill_bar.set_no_show_all(True)
         self.split_fill_bar.hide()
 
@@ -654,9 +667,11 @@ class App:
         drag = self.drag
         show = (
             drag.image is not None
-            and drag.split_mode
-            and len(drag.split_points) > 2
+            and bool(drag.split_mode)
+            and len(getattr(drag, 'split_points', ()) or ()) > 2
         )
+        details_row = getattr(self, 'details_row', None)
+        table = self['table1']
         if show:
             # Avoid feedback loops while syncing from settings/override.
             self.split_fill_check.handler_block_by_func(
@@ -668,19 +683,20 @@ class App:
                 self.split_fill_check.handler_unblock_by_func(
                     self.on_split_fill_check_toggled)
             self._sync_split_fill_color_button()
+            # Children stay invisible under no_show_all unless shown here.
+            self.split_fill_check.show()
+            self.split_fill_color_label.show()
+            self.split_fill_color_btn.show()
             bar.show()
-            details_row = getattr(self, 'details_row', None)
             if details_row is not None:
                 details_row.show()
         else:
             bar.hide()
-            # Keep the details row if crop coords are visible.
-            table = self['table1']
-            details_row = getattr(self, 'details_row', None)
-            if details_row is not None and table is not None and not table.get_visible():
-                details_row.hide()
-            elif details_row is not None and table is not None and table.get_visible():
-                details_row.show()
+            if details_row is not None:
+                if table is not None and table.get_visible():
+                    details_row.show()
+                else:
+                    details_row.hide()
 
     def on_split_fill_check_toggled(self, btn):
         self.settings["split_fill_missing"] = btn.get_active()
