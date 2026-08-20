@@ -264,6 +264,7 @@ class DragManager(DragManagerBase):
         # These values get reset below; save and restore them explicitly.
         t, l, r, b = self.top, self.left, self.right, self.bottom
         saved_split = [list(p) for p in self.split_points]
+        saved_split_customized = self.split_customized
 
         image = self.copy_of_original
         # Must reset .w and .h since those may have been "rotated".
@@ -277,9 +278,13 @@ class DragManager(DragManagerBase):
             while self.rotation != rotation:
                 self.rotate_ccw()
         self.scale = new_scale
-        self.split_points = saved_split
+        # Avoid remapping split against the temporary full-image crop.
+        self.split_customized = False
         self.set_crop(t, l, r, b)
+        self.split_points = saved_split
+        self.split_customized = saved_split_customized
         self.g.update_zoom_buttons()
+        self.render()
 
     def scroll_zoom(self, w, event):
         if self.image is None:

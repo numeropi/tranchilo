@@ -538,6 +538,7 @@ class DragManagerBase(object):
         self.prev_left = self.prev_right = 0
         self.split_mode = False
         self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
+        self.split_customized = False
         self.split_drag_index = None
         self.split_drag_all = False
         self.split_points0 = None
@@ -549,6 +550,13 @@ class DragManagerBase(object):
         self._split_handle_radius = 8
         self._split_line_hit = 6
         self._split_click_slop = 4
+
+    def _reset_split_points(self):
+        self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
+        self.split_customized = False
+
+    def _mark_split_customized(self):
+        self.split_customized = True
 
     def save_prev_crop(self):
         self.prev_w = self.w
@@ -565,11 +573,11 @@ class DragManagerBase(object):
             self.left = self.right = self.top = self.bottom = 0
             self.w = self.h = 0
             self._image = None
-            self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
+            self._reset_split_points()
         else:
             self._orig_image = image.copy()
             self._rotation = 1
-            self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
+            self._reset_split_points()
             self.image_or_rotation_changed()
 
     def apply_rotation(self, image):
@@ -675,8 +683,30 @@ class DragManagerBase(object):
         self.set_crop (top, left, right, bottom)
 
     def set_crop(self, top, left, right, bottom):
+        old_t, old_l = getattr(self, 'top', 0), getattr(self, 'left', 0)
+        old_r, old_b = getattr(self, 'right', 0), getattr(self, 'bottom', 0)
+        old_w = old_r - old_l
+        old_h = old_b - old_t
+        # Keep user-edited split vertices fixed in image space while the
+        # crop moves/resizes. Untouched default split stays crop-relative.
+        abs_pts = None
+        if self.split_customized and old_w > 0 and old_h > 0 and self.split_points:
+            abs_pts = [
+                (old_l + float(xf) * old_w, old_t + float(yf) * old_h)
+                for xf, yf in self.split_points
+            ]
+
         self.top, self.bottom = self.fix(top, bottom, self.h, self.round_y, self.rotation in (3, 8))
         self.left, self.right = self.fix(left, right, self.w, self.round_x, self.rotation in (3, 6))
+
+        if abs_pts is not None:
+            new_w = float(max(self.right - self.left, 1))
+            new_h = float(max(self.bottom - self.top, 1))
+            self.split_points = [
+                [clamp((ax - self.left) / new_w, 0.0, 1.0),
+                 clamp((ay - self.top) / new_h, 0.0, 1.0)]
+                for ax, ay in abs_pts
+            ]
         self.render()
 
     def get_image(self):
@@ -869,6 +899,7 @@ class DragManagerBase(object):
                         self.split_x0 = xf
                         self.split_y0 = yf
                         self.split_moved = True
+                        self._mark_split_customized()
                         self.render()
                 self.split_hover = True
                 self.state = DRAG_SPLIT
@@ -904,11 +935,14 @@ class DragManagerBase(object):
                 delta_x = clamp(delta_x, -min(xs), 1.0 - max(xs))
                 self.split_points = [
                     [xf + delta_x, yf] for xf, yf in self.split_points0]
+                self._mark_split_customized()
             elif self.split_drag_index is not None:
                 idx = self.split_drag_index
                 self.split_points[idx] = [
                     clamp(self.split_x0 + delta_x, 0.0, 1.0),
                     clamp(self.split_y0 + delta_y, 0.0, 1.0)]
+                if self.split_moved:
+                    self._mark_split_customized()
             self.render()
             return
 
@@ -967,6 +1001,7 @@ class DragManagerBase(object):
             # Click on the line (no drag): insert a vertex.
             idx, xf, yf = self.split_edge_insert
             self.split_points.insert(idx, [xf, yf])
+            self._mark_split_customized()
         self.split_drag_all = False
         self.split_points0 = None
         self.split_edge_insert = None
