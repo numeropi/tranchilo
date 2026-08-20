@@ -37,7 +37,7 @@ import traceback
 import webbrowser
 
 APP_NAME = "CropGTK"
-APP_GITHUB_URL = "https://github.com/jepler/cropgui"
+APP_FORGE_URL = "https://codeberg.org/jepler/cropgui"
 APP_AUTHORS = [
     "Jeff Epler <jepler@unpythonic.net>",
 ]
@@ -87,6 +87,7 @@ class DragManager(DragManagerBase):
         i.connect('button-press-event', self.press)
         i.connect('motion-notify-event', self.motion)
         i.connect('button-release-event', self.release)
+        i.connect('leave-notify-event', self.leave)
         w.connect('delete-event', self.close)
         w.connect('key-press-event', self.key)
         g['toolbutton1'].connect('clicked', self.done)
@@ -122,8 +123,9 @@ class DragManager(DragManagerBase):
     def press(self, w, event):
         if self.image is None:
             return
+        # Double-click on the canvas must do nothing (do not finish crop).
         if event.type == gdk.EventType._2BUTTON_PRESS:
-            return self.done()
+            return
         x, y = self.coords(event)
         self.drag_start(x, y, event.state & gdk.ModifierType.SHIFT_MASK)
 
@@ -147,17 +149,41 @@ class DragManager(DragManagerBase):
         DRAG_T: gdk.Cursor(gdk.CursorType.TOP_SIDE),
         DRAG_B: gdk.Cursor(gdk.CursorType.BOTTOM_SIDE),
         DRAG_C: gdk.Cursor(gdk.CursorType.FLEUR),
-        DRAG_SPLIT: gdk.Cursor(gdk.CursorType.FLEUR)}
+        DRAG_SPLIT: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW)}
+
+    SPLIT_LINE_TOOLTIP = (
+        "Move it horizontally, or click to create a vertex.")
 
     def idle_motion(self, x, y):
         i = self.g['image1']
+        box = self.g['eventbox1']
         if not i or self.image is None:
             return
-        if self.busy: cursor = self.idle_cursor
+        hover = self.update_split_hover(x, y)
+        tip_widget = box or i
+        if tip_widget is not None:
+            if hover and self.split_mode:
+                tip_widget.set_tooltip_text(self.SPLIT_LINE_TOOLTIP)
+            else:
+                tip_widget.set_tooltip_text(None)
+        if self.busy:
+            cursor = self.idle_cursor
         else:
             what = self.classify(x, y)
             cursor = self.cursor_map.get(what, None)
-#        i.window.set_cursor(cursor)
+        win = i.get_window() if hasattr(i, 'get_window') else None
+        if win is not None:
+            win.set_cursor(cursor)
+
+    def leave(self, w, event):
+        if self.split_hover:
+            self.split_hover = False
+            if self.image is not None:
+                self.render()
+        box = self.g['eventbox1']
+        if box is not None:
+            box.set_tooltip_text(None)
+        return False
 
     def release(self, w, event):
         if self.image is None:
@@ -178,6 +204,11 @@ class DragManager(DragManagerBase):
         crop_menu = self.g['menuitem_crop']
         if crop_menu is not None:
             self.g._set_menu_item_label(crop_menu, label)
+        if not self.split_mode:
+            self.split_hover = False
+            box = self.g['eventbox1']
+            if box is not None:
+                box.set_tooltip_text(None)
         if self.image is not None:
             self.render()
 
@@ -730,8 +761,8 @@ class App:
             _("Lossless JPEG cropping front-end\n"
               "Last modified: %s") % self._last_mod_date()
         )
-        dialog.set_website(APP_GITHUB_URL)
-        dialog.set_website_label(APP_GITHUB_URL)
+        dialog.set_website(APP_FORGE_URL)
+        dialog.set_website_label(APP_FORGE_URL)
         dialog.set_authors(APP_AUTHORS)
         dialog.set_license_type(gtk.License.GPL_2_0)
         logo = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -742,7 +773,7 @@ class App:
         dialog.destroy()
 
     def open_contribute(self, *args):
-        webbrowser.open(APP_GITHUB_URL)
+        webbrowser.open(APP_FORGE_URL)
 
     def show_settings(self, *args):
         dialog = gtk.Dialog(

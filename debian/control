@@ -4,7 +4,7 @@ Priority: optional
 Maintainer: Jeff Epler <jepler@unpythonic.net>
 Build-Depends: debhelper (>=9), dh-python, python3
 Standards-Version: 3.9.8
-Homepage: https://github.com/jepler/cropgui
+Homepage: https://codeberg.org/jepler/cropgui
 
 Package: cropgui
 Depends: ${python3:Depends}, python3-pil, python3-gi, libjpeg-turbo-progs | libjpeg-progs, libimage-exiftool-perl, imagemagick

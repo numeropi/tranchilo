@@ -83,13 +83,13 @@ class DragManager(DragManagerBase):
         self.inf = inf
         w.bind("<Button-1>", self.press)
         w.bind("<Shift-Button-1>", self.shift_press)
-        w.bind("<Double-Button-1>", self.double)
+        w.bind("<Double-Button-1>", lambda e: None)
         w.bind("<Button1-Motion>", self.motion)
         w.bind("<Motion>", self.idle_motion)
         w.bind("<ButtonRelease-1>", self.end)
         w.bind("<Enter>", self.enter)
         w.bind("<Leave>", self.leave)
-        app.bind("<Return>", self.double)
+        app.bind("<Return>", lambda e: self.done())
         app.bind("<Escape>", self.escape)
         w.bind("<Button1-Enter>", "#nothing")
         w.bind("<Button1-Leave>", "#nothing")
@@ -137,12 +137,14 @@ class DragManager(DragManagerBase):
 
     def leave(self, event):
         self.show_handles = False
+        self.split_hover = False
         self.render()
 
     def press(self, event): self.drag_start(event.x, event.y, False)
     def shift_press(self, event): self.drag_start(event.x, event.y, True)
 
     def idle_motion(self, event):
+        self.update_split_hover(event.x, event.y)
         what = self.classify(event.x, event.y)
         if busy:
             cursor = "watch"
@@ -169,7 +171,8 @@ class DragManager(DragManagerBase):
         self.v.set(1)
 
     def double(self, event):
-        self.done()
+        # Kept for compatibility; canvas double-click is unbound above.
+        pass
 
     def wait(self):
         app.wait_variable(self.v)

@@ -543,8 +543,12 @@ class DragManagerBase(object):
         self.split_points0 = None
         self.split_x0 = None
         self.split_y0 = None
+        self.split_hover = False
+        self.split_moved = False
+        self.split_edge_insert = None
         self._split_handle_radius = 8
         self._split_line_hit = 6
+        self._split_click_slop = 4
 
     def save_prev_crop(self):
         self.prev_w = self.w
@@ -716,15 +720,17 @@ class DragManagerBase(object):
         if self.split_mode:
             points = self._split_screen_points()
             draw = ImageDraw.Draw(image)
-            red = {'RGB': (255, 0, 0), 'RGBA': (255, 0, 0, 255)}.get(
-                image.mode, 255)
+            active = self.split_hover or self.state == DRAG_SPLIT
+            rgb = (0, 200, 0) if active else (255, 0, 0)
+            color = {'RGB': rgb, 'RGBA': rgb + (255,)}.get(image.mode, 255)
+            width = 3 if active else 2
             if len(points) >= 2:
-                draw.line(points, fill=red, width=2)
+                draw.line(points, fill=color, width=width)
             rad = self._split_handle_radius
             for cx, cy in points:
                 draw.ellipse(
                     [cx - rad, cy - rad, cx + rad, cy + rad],
-                    fill=red, outline=red)
+                    fill=color, outline=color)
         return image
 
     def _split_screen_points(self):
@@ -774,6 +780,15 @@ class DragManagerBase(object):
             return None
         return ('edge', best[1], best[2])
 
+    def update_split_hover(self, x, y):
+        """Highlight the split line while the pointer is over it."""
+        hover = bool(self.split_mode and self._hit_split(x, y) is not None)
+        if hover == self.split_hover:
+            return hover
+        self.split_hover = hover
+        self.render()
+        return hover
+
     def classify(self, x, y):
         if self.split_mode and self._hit_split(x, y) is not None:
             return DRAG_SPLIT
@@ -810,7 +825,7 @@ class DragManagerBase(object):
         DRAG_T: 'top_side',
         DRAG_B: 'bottom_side',
         DRAG_C: 'fleur',
-        DRAG_SPLIT: 'fleur'}
+        DRAG_SPLIT: 'sb_h_double_arrow'}
 
     def drag_start(self, x, y, fixed=False):
         self.x0 = x
@@ -824,6 +839,8 @@ class DragManagerBase(object):
         self.split_points0 = None
         self.split_x0 = None
         self.split_y0 = None
+        self.split_moved = False
+        self.split_edge_insert = None
 
         if self.split_mode:
             hit = self._hit_split(x, y)
@@ -832,22 +849,28 @@ class DragManagerBase(object):
                     self.split_drag_index = hit[1]
                     self.split_x0 = self.split_points[self.split_drag_index][0]
                     self.split_y0 = self.split_points[self.split_drag_index][1]
-                elif fixed:
-                    # Shift+click on a segment: insert a new vertex and drag it.
+                else:
+                    # Edge: drag moves the line; click (no move) inserts a vertex.
                     seg_i, t = hit[1], hit[2]
                     x0, y0 = self.split_points[seg_i]
                     x1, y1 = self.split_points[seg_i + 1]
                     xf = x0 + t * (x1 - x0)
                     yf = y0 + t * (y1 - y0)
-                    self.split_points.insert(seg_i + 1, [xf, yf])
-                    self.split_drag_index = seg_i + 1
-                    self.split_x0 = xf
-                    self.split_y0 = yf
-                    self.render()
-                else:
-                    # Drag on a segment: translate the whole split polyline.
                     self.split_drag_all = True
                     self.split_points0 = [list(p) for p in self.split_points]
+                    self.split_edge_insert = (seg_i + 1, xf, yf)
+                    if fixed:
+                        # Shift+click inserts immediately and drags the new point.
+                        self.split_points.insert(seg_i + 1, [xf, yf])
+                        self.split_drag_index = seg_i + 1
+                        self.split_drag_all = False
+                        self.split_points0 = None
+                        self.split_edge_insert = None
+                        self.split_x0 = xf
+                        self.split_y0 = yf
+                        self.split_moved = True
+                        self.render()
+                self.split_hover = True
                 self.state = DRAG_SPLIT
                 self.fixed_ratio = False
                 return
@@ -865,11 +888,18 @@ class DragManagerBase(object):
             t, l, r, b = self.get_corners()
             width = float(max(r - l, 1))
             height = float(max(b - t, 1))
-            dx = (x - self.x0) * int(self.scale)
-            dy = (y - self.y0) * int(self.scale)
+            screen_dx = x - self.x0
+            screen_dy = y - self.y0
+            if (abs(screen_dx) > self._split_click_slop
+                    or abs(screen_dy) > self._split_click_slop):
+                self.split_moved = True
+            dx = screen_dx * int(self.scale)
+            dy = screen_dy * int(self.scale)
             delta_x = dx / width
             delta_y = dy / height
             if self.split_drag_all and self.split_points0 is not None:
+                if not self.split_moved:
+                    return
                 xs = [p[0] for p in self.split_points0]
                 delta_x = clamp(delta_x, -min(xs), 1.0 - max(xs))
                 self.split_points = [
@@ -932,6 +962,15 @@ class DragManagerBase(object):
         if not hasattr(self, 'left') or self._image is None:
             self.state = DRAG_NONE
             return
+        if (self.state == DRAG_SPLIT and self.split_drag_all
+                and not self.split_moved and self.split_edge_insert):
+            # Click on the line (no drag): insert a vertex.
+            idx, xf, yf = self.split_edge_insert
+            self.split_points.insert(idx, [xf, yf])
+        self.split_drag_all = False
+        self.split_points0 = None
+        self.split_edge_insert = None
+        self.split_drag_index = None
         self.set_crop(self.top, self.left, self.right, self.bottom)
         self.state = DRAG_NONE
 
