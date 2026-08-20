@@ -763,7 +763,15 @@ class DragManagerBase(object):
                  clamp((ay - self.top) / new_h, 0.0, 1.0)]
                 for ax, ay in abs_pts
             ]
+            self._pin_split_endpoints()
         self.render()
+
+    def _pin_split_endpoints(self):
+        """Keep the first/last split vertices on the top/bottom crop edges."""
+        if len(self.split_points) < 2:
+            return
+        self.split_points[0][1] = 0.0
+        self.split_points[-1][1] = 1.0
 
     def get_image(self):
         return self._image
@@ -998,9 +1006,15 @@ class DragManagerBase(object):
                 self._mark_split_customized()
             elif self.split_drag_index is not None:
                 idx = self.split_drag_index
-                self.split_points[idx] = [
-                    clamp(self.split_x0 + delta_x, 0.0, 1.0),
-                    clamp(self.split_y0 + delta_y, 0.0, 1.0)]
+                new_x = clamp(self.split_x0 + delta_x, 0.0, 1.0)
+                # Top and bottom endpoints stay on the crop edge (horizontal only).
+                if idx == 0:
+                    new_y = 0.0
+                elif idx == len(self.split_points) - 1:
+                    new_y = 1.0
+                else:
+                    new_y = clamp(self.split_y0 + delta_y, 0.0, 1.0)
+                self.split_points[idx] = [new_x, new_y]
                 if self.split_moved:
                     self._mark_split_customized()
             self.render()
