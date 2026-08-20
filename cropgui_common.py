@@ -779,20 +779,24 @@ class DragManagerBase(object):
             dx = (r - l) / 3
             dy = (b - t) / 3
 
+            # Rule-of-thirds guides: XOR so they stay visible on any image.
             mask = Image.new('1', self.image.size, 1)
             draw = ImageDraw.Draw(mask)
-
-            draw.line([l, t, r, t], fill=0)
-            draw.line([l, b, r, b], fill=0)
-            draw.line([l, t, l, b], fill=0)
-            draw.line([r, t, r, b], fill=0)
-
             draw.line([l, t+dy, r, t+dy], fill=0)
             draw.line([l, b-dy, r, b-dy], fill=0)
             draw.line([l+dx, t, l+dx, b], fill=0)
             draw.line([r-dx, t, r-dx, b], fill=0)
-
             image = Image.composite(image, self.xor, mask)
+
+            # Outer crop border in soft yellow.
+            draw = ImageDraw.Draw(image)
+            soft_yellow = (255, 230, 120)
+            color = {'RGB': soft_yellow, 'RGBA': soft_yellow + (255,)}.get(
+                image.mode, 220)
+            draw.line([l, t, r, t], fill=color, width=2)
+            draw.line([l, b, r, b], fill=color, width=2)
+            draw.line([l, t, l, b], fill=color, width=2)
+            draw.line([r, t, r, b], fill=color, width=2)
 
         if self.split_mode:
             points = self._split_screen_points()
