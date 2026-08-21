@@ -23,10 +23,10 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk as gtk
 from gi.repository import GLib
-#import gtk.glade
 from gi.repository import Gdk as gdk
-import filechooser
 from gi.repository import GdkPixbuf as GdkPixbuf
+from gi.repository import Pango
+import filechooser
 
 import argparse
 import datetime
@@ -124,9 +124,18 @@ class DragManager(DragManagerBase):
         i.connect('scroll-event', self.scroll_zoom)
 
     def ccw(self, event):
-        self.rotate_ccw()
+        self.rotate_ccw(record=True)
     def cw(self, event):
-        self.rotate_cw()
+        self.rotate_cw(record=True)
+
+    def on_history_changed(self):
+        g = self.g
+        if getattr(g, 'drag', None) is not self:
+            return
+        if hasattr(g, 'update_history_menu'):
+            g.update_history_menu()
+            if hasattr(g, 'update_split_fill_bar'):
+                g.update_split_fill_bar()
 
     def coords(self, event):
         return event.x, event.y
@@ -348,6 +357,13 @@ class DragManager(DragManagerBase):
         self.result = 6
         self.loop.quit()
 
+    def request_jump(self, index):
+        self.g.pending_jump = index
+        self.result = 7
+        loop = getattr(self, 'loop', None)
+        if loop is not None and loop.is_running():
+            loop.quit()
+
     def close(self, *args):
         self.result = -1
         loop = getattr(self, 'loop', None)
@@ -382,18 +398,22 @@ class DragManager(DragManagerBase):
         self.w, self.h = image.size
         thumbnail = image.copy()
         thumbnail.thumbnail((max(1, self.w // new_scale), max(1, self.h // new_scale)))
-        self.image = thumbnail
-        self.rotation = 1
-        rotation = self.original_rotation
-        if rotation in (3, 6, 8):
-            while self.rotation != rotation:
-                self.rotate_ccw()
-        self.scale = new_scale
-        # Avoid remapping split against the temporary full-image crop.
-        self.split_customized = False
-        self.set_crop(t, l, r, b)
-        self.split_points = saved_split
-        self.split_customized = saved_split_customized
+        self._keep_history_on_set_image = True
+        try:
+            self.image = thumbnail
+            self.rotation = 1
+            rotation = self.original_rotation
+            if rotation in (3, 6, 8):
+                while self.rotation != rotation:
+                    self.rotate_ccw()
+            self.scale = new_scale
+            # Avoid remapping split against the temporary full-image crop.
+            self.split_customized = False
+            self.set_crop(t, l, r, b)
+            self.split_points = saved_split
+            self.split_customized = saved_split_customized
+        finally:
+            self._keep_history_on_set_image = False
         self.g.update_zoom_buttons()
         self.render()
 
@@ -447,6 +467,10 @@ class DragManager(DragManagerBase):
             self.zoom("in")
         elif ctrl and e.keyval in (gdk.KEY_minus, gdk.KEY_KP_Subtract):
             self.zoom("out")
+        elif ctrl and e.keyval in (gdk.KEY_z, gdk.KEY_Z):
+            self.undo()
+        elif ctrl and e.keyval in (gdk.KEY_y, gdk.KEY_Y):
+            self.redo()
         elif e.string:
             if self.round_right_and_bottom:
                 b_delta = self.round_y
@@ -458,16 +482,32 @@ class DragManager(DragManagerBase):
                     self.escape()
             elif e.string == 'q': self.close()
             elif e.string == 's': self.save_and_stay()
-            elif e.string in ',<': self.rotate_ccw()
-            elif e.string in '.>': self.rotate_cw()
-            elif e.string in 'h': self.set_crop(self.top, max(0, self.left - self.round_x), self.right, self.bottom)
-            elif e.string in 'j': self.set_crop(min(self.h, self.top + self.round_y), self.left, self.right, self.bottom)
-            elif e.string in 'k': self.set_crop(max(0, self.top - self.round_y), self.left, self.right, self.bottom)
-            elif e.string in 'l': self.set_crop(self.top, min(self.h, self.left + self.round_x), self.right, self.bottom)
-            elif e.string in 'H': self.set_crop(self.top, self.left, max(0, self.right - r_delta), self.bottom)
-            elif e.string in 'J': self.set_crop(self.top, self.left, self.right, min(self.h, self.bottom + b_delta))
-            elif e.string in 'K': self.set_crop(self.top, self.left, self.right, max(0, self.bottom - b_delta))
-            elif e.string in 'L': self.set_crop(self.top, self.left, min(self.w, self.right + r_delta), self.bottom)
+            elif e.string in ',<': self.rotate_ccw(record=True)
+            elif e.string in '.>': self.rotate_cw(record=True)
+            elif e.string in 'h':
+                self.push_history()
+                self.set_crop(self.top, max(0, self.left - self.round_x), self.right, self.bottom)
+            elif e.string in 'j':
+                self.push_history()
+                self.set_crop(min(self.h, self.top + self.round_y), self.left, self.right, self.bottom)
+            elif e.string in 'k':
+                self.push_history()
+                self.set_crop(max(0, self.top - self.round_y), self.left, self.right, self.bottom)
+            elif e.string in 'l':
+                self.push_history()
+                self.set_crop(self.top, min(self.h, self.left + self.round_x), self.right, self.bottom)
+            elif e.string in 'H':
+                self.push_history()
+                self.set_crop(self.top, self.left, max(0, self.right - r_delta), self.bottom)
+            elif e.string in 'J':
+                self.push_history()
+                self.set_crop(self.top, self.left, self.right, min(self.h, self.bottom + b_delta))
+            elif e.string in 'K':
+                self.push_history()
+                self.set_crop(self.top, self.left, self.right, max(0, self.bottom - b_delta))
+            elif e.string in 'L':
+                self.push_history()
+                self.set_crop(self.top, self.left, min(self.w, self.right + r_delta), self.bottom)
             elif e.string == 'z': self.zoom("in")
             elif e.string == 'Z': self.zoom("out")
 
@@ -581,6 +621,7 @@ class App:
         self.setup_open_control()
         self.setup_menu()
         self.setup_split_fill_bar()
+        self.setup_file_list()
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
@@ -588,6 +629,9 @@ class App:
         self.folderchooser = None
         self.last_dir = None
         self.pending_recent = None
+        self.pending_jump = None
+        self.names = list(files) if files else []
+        self.current_idx = -1
         self.update_recents_menu()
         self['window1'].set_title(_("CropGTK"))
         self['window1'].maximize()
@@ -595,6 +639,7 @@ class App:
             add_recent(self.settings, path)
         if self.files:
             self.update_recents_menu()
+        self.update_file_list()
 
     def __getitem__(self, name):
         return self.builder.get_object(name)
@@ -670,6 +715,167 @@ class App:
         details_row.show()
         # table1 visibility is still controlled by do_render.
         self.details_row = details_row
+
+    def setup_file_list(self):
+        """Right-hand list of opened files with crop/split status icons."""
+        scroll = self['scrolledwindow1']
+        vbox = self['vbox1']
+        self.file_store = None
+        self.file_tree = None
+        self._file_list_updating = False
+        if scroll is None or vbox is None:
+            return
+
+        self.file_store = gtk.ListStore(str, str, int)  # icon, name, index
+        tree = gtk.TreeView(model=self.file_store)
+        tree.set_headers_visible(True)
+        tree.set_activate_on_single_click(True)
+
+        icon_r = gtk.CellRendererPixbuf()
+        name_r = gtk.CellRendererText()
+        name_r.set_property('ellipsize', Pango.EllipsizeMode.END)
+
+        col_icon = gtk.TreeViewColumn(_(""))
+        col_icon.pack_start(icon_r, False)
+        col_icon.set_sizing(gtk.TreeViewColumnSizing.FIXED)
+        col_icon.set_fixed_width(28)
+        col_icon.set_cell_data_func(
+            icon_r,
+            lambda col, cell, model, it, *a: cell.set_property(
+                'icon-name', model[it][0] or None))
+
+        col_name = gtk.TreeViewColumn(_("Files"))
+        col_name.pack_start(name_r, True)
+        col_name.add_attribute(name_r, 'text', 1)
+        col_name.set_expand(True)
+
+        tree.append_column(col_icon)
+        tree.append_column(col_name)
+        sel = tree.get_selection()
+        sel.set_mode(gtk.SelectionMode.SINGLE)
+        sel.connect('changed', self.on_file_list_selection_changed)
+
+        file_scroll = gtk.ScrolledWindow()
+        file_scroll.set_policy(gtk.PolicyType.AUTOMATIC, gtk.PolicyType.AUTOMATIC)
+        file_scroll.set_shadow_type(gtk.ShadowType.IN)
+        file_scroll.set_size_request(220, -1)
+        file_scroll.add(tree)
+
+        paned = gtk.Paned(orientation=gtk.Orientation.HORIZONTAL)
+        try:
+            scroll_idx = list(vbox.get_children()).index(scroll)
+        except ValueError:
+            scroll_idx = -1
+        vbox.remove(scroll)
+        paned.pack1(scroll, True, True)
+        paned.pack2(file_scroll, False, True)
+        vbox.pack_start(paned, True, True, 0)
+        if scroll_idx >= 0:
+            vbox.reorder_child(paned, scroll_idx)
+        # Keep image area dominant; list stays a side strip.
+        paned.set_position(max_w - 240 if max_w > 400 else 600)
+        paned.show_all()
+        self.file_tree = tree
+        self.file_paned = paned
+        self.file_tree.set_has_tooltip(True)
+        self.file_tree.connect('query-tooltip', self.on_file_list_query_tooltip)
+        self._file_tooltip_connected = True
+
+    def _status_icon_name(self, status):
+        if status == "split":
+            return "view-dual"
+        if status == "crop":
+            return "edit-cut"
+        return ""
+
+    def _status_tooltip(self, path, status):
+        base = os.path.basename(path)
+        if status == "split":
+            return _("%s — split output found (-A/-B)") % base
+        if status == "crop":
+            return _("%s — cropped output found") % base
+        return base
+
+    def update_file_list(self, current_idx=None):
+        """Rebuild the side list from self.names and highlight current_idx."""
+        if self.file_store is None:
+            return
+        if current_idx is None:
+            current_idx = getattr(self, 'current_idx', -1)
+        self._file_list_updating = True
+        try:
+            self.file_store.clear()
+            crop_subdir = bool(self.crop_subdir)
+            select_path = None
+            for i, path in enumerate(self.names):
+                status = crop_output_status(path, crop_subdir)
+                icon = self._status_icon_name(status)
+                row = self.file_store.append(
+                    (icon, os.path.basename(path), i))
+                if i == current_idx:
+                    select_path = self.file_store.get_path(row)
+            sel = self.file_tree.get_selection() if self.file_tree else None
+            if sel is not None:
+                if select_path is not None:
+                    sel.select_path(select_path)
+                    self.file_tree.scroll_to_cell(
+                        select_path, None, True, 0.5, 0.0)
+                else:
+                    sel.unselect_all()
+        finally:
+            self._file_list_updating = False
+
+    def on_file_list_query_tooltip(self, tree, x, y, keyboard_mode, tooltip):
+        ok, tx, ty, model, path, it = tree.get_tooltip_context(
+            x, y, keyboard_mode)
+        if not ok or it is None:
+            return False
+        idx = model[it][2]
+        if idx < 0 or idx >= len(self.names):
+            return False
+        path_name = self.names[idx]
+        status = crop_output_status(path_name, bool(self.crop_subdir))
+        tooltip.set_text(self._status_tooltip(path_name, status))
+        tree.set_tooltip_row(tooltip, path)
+        return True
+
+    def refresh_file_list_status(self):
+        """Update crop/split icons without changing selection."""
+        if self.file_store is None:
+            return False
+        crop_subdir = bool(self.crop_subdir)
+        self._file_list_updating = True
+        try:
+            for row in self.file_store:
+                idx = row[2]
+                if 0 <= idx < len(self.names):
+                    status = crop_output_status(self.names[idx], crop_subdir)
+                    row[0] = self._status_icon_name(status)
+                    row[1] = os.path.basename(self.names[idx])
+        finally:
+            self._file_list_updating = False
+        return False  # for GLib.timeout_add one-shot
+
+    def schedule_file_list_status_refresh(self):
+        """Poll for async crop/split outputs a few times after save."""
+        for delay in (400, 1200, 3000):
+            GLib.timeout_add(delay, self.refresh_file_list_status)
+
+    def on_file_list_selection_changed(self, selection):
+        if self._file_list_updating:
+            return
+        model, it = selection.get_selected()
+        if it is None:
+            return
+        idx = model[it][2]
+        self._jump_to_file_index(idx)
+
+    def _jump_to_file_index(self, idx):
+        if idx < 0 or idx >= len(self.names):
+            return
+        if idx == getattr(self, 'current_idx', -1):
+            return
+        self.drag.request_jump(idx)
 
     def _sync_split_fill_color_button(self):
         if not getattr(self, 'split_fill_color_btn', None):
@@ -784,6 +990,8 @@ class App:
             ('menuitem_open_file', 'document-open'),
             ('menuitem_open_dir', 'folder-open'),
             ('menuitem_recents', 'document-open-recent'),
+            ('menuitem_undo', 'edit-undo'),
+            ('menuitem_redo', 'edit-redo'),
             ('menuitem_crop', 'edit-cut'),
             ('menuitem_rotate_left', 'object-rotate-left'),
             ('menuitem_rotate_right', 'object-rotate-right'),
@@ -812,9 +1020,26 @@ class App:
             item.add(box)
             box.show_all()
 
+        # Show Ctrl+Z / Ctrl+Y next to Undo / Redo labels.
+        for name, accel in (
+            ('menuitem_undo', '<Primary>z'),
+            ('menuitem_redo', '<Primary>y'),
+        ):
+            item = self[name]
+            if item is None:
+                continue
+            child = item.get_child()
+            if isinstance(child, gtk.Box):
+                for w in child.get_children():
+                    if isinstance(w, gtk.AccelLabel):
+                        w.set_accel(
+                            *gtk.accelerator_parse(accel)[:2])
+
         connections = (
             ('menuitem_open_file', self.drag.request_open),
             ('menuitem_open_dir', self.drag.request_open_dir),
+            ('menuitem_undo', self.drag.undo),
+            ('menuitem_redo', self.drag.redo),
             ('menuitem_crop', self.drag.done),
             ('menuitem_rotate_left', self.drag.ccw),
             ('menuitem_rotate_right', self.drag.cw),
@@ -828,6 +1053,18 @@ class App:
             item = self[name]
             if item is not None:
                 item.connect('activate', handler)
+        self.update_history_menu()
+
+    def update_history_menu(self):
+        drag = getattr(self, 'drag', None)
+        if drag is None:
+            return
+        undo = self['menuitem_undo']
+        redo = self['menuitem_redo']
+        if undo is not None:
+            undo.set_sensitive(drag.can_undo())
+        if redo is not None:
+            redo.set_sensitive(drag.can_redo())
 
     def _set_menu_item_label(self, item, text):
         """Update label text for a menu item that has an icon+label box."""
@@ -943,10 +1180,12 @@ class App:
 
     def show_idle(self):
         self.drag.image = None
+        self.current_idx = -1
         self['window1'].set_title(_("CropGTK"))
         self.log(_("Open a file to start cropping"))
         self.update_nav_buttons(0, 0)
         self.update_zoom_buttons()
+        self.update_file_list(-1)
 
     def set_image_title(self, image_name, index, total):
         base = os.path.basename(image_name)
@@ -1152,6 +1391,7 @@ class App:
             self.task.compress_mode = self.settings["compress"]
             save_settings(self.settings)
             self.update_split_fill_bar()
+            self.refresh_file_list_status()
             self.log(_("Settings saved"))
         dialog.destroy()
 
@@ -1190,15 +1430,16 @@ class App:
         task = self.task
         prev_name = None
         cropped_any_image = False
-        names = list(self.files) if self.files else []
+        self.names = list(self.files) if self.files else []
         idx = 0
         cli_files = bool(self.files)
+        self.update_file_list(-1)
 
         while True:
             if idx < 0:
                 idx = 0
 
-            if idx >= len(names):
+            if idx >= len(self.names):
                 self.show_idle()
                 self.set_busy(0)
                 v = self.drag.wait()
@@ -1208,30 +1449,41 @@ class App:
                 if v == 4:
                     new_files = self.choose_files()
                     if new_files:
-                        idx = len(names)
-                        names.extend(new_files)
+                        idx = len(self.names)
+                        self.names.extend(new_files)
+                        self.update_file_list(idx)
                     continue
                 if v == 5:
                     new_files = self.choose_directory()
                     if new_files:
-                        idx = len(names)
-                        names.extend(new_files)
+                        idx = len(self.names)
+                        self.names.extend(new_files)
+                        self.update_file_list(idx)
                     continue
                 if v == 6:
                     path = self.pending_recent
                     self.pending_recent = None
                     new_files = self.open_recent_path(path)
                     if new_files:
-                        idx = len(names)
-                        names.extend(new_files)
+                        idx = len(self.names)
+                        self.names.extend(new_files)
+                        self.update_file_list(idx)
+                    continue
+                if v == 7:
+                    jump = self.pending_jump
+                    self.pending_jump = None
+                    if jump is not None and 0 <= jump < len(self.names):
+                        idx = jump
                     continue
                 continue
 
-            image_name = names[idx]
+            image_name = self.names[idx]
+            self.current_idx = idx
             drag.save_prev_crop()
             drag.round_right_and_bottom = self.round_right_and_bottom
-            self.set_image_title(image_name, idx, len(names))
-            self.update_nav_buttons(idx, len(names))
+            self.set_image_title(image_name, idx, len(self.names))
+            self.update_nav_buttons(idx, len(self.names))
+            self.update_file_list(idx)
             self.set_busy()
             try:
                 image = Image.open(image_name)
@@ -1272,9 +1524,11 @@ class App:
                     drag.rotate_ccw()
             # Keep previous crop box for the next image; split was reset in set_image.
             drag.restore_prev_crop()
+            drag.clear_history()
             drag.fit_scale = fit_scale
             drag.scale = scale
             self.update_zoom_buttons()
+            self.update_history_menu()
 
             v = 2
             while v == 2:
@@ -1284,20 +1538,24 @@ class App:
                 if v == -1: break      # user closed app
                 if v == 3:             # previous image
                     break
+                if v == 7:             # jump to file from side list
+                    break
                 if v == 4:             # open more files
                     new_files = self.choose_files()
                     if new_files:
-                        names[idx + 1:idx + 1] = new_files
-                        self.set_image_title(image_name, idx, len(names))
-                        self.update_nav_buttons(idx, len(names))
+                        self.names[idx + 1:idx + 1] = new_files
+                        self.set_image_title(image_name, idx, len(self.names))
+                        self.update_nav_buttons(idx, len(self.names))
+                        self.update_file_list(idx)
                     v = 2
                     continue
                 if v == 5:             # open directory
                     new_files = self.choose_directory()
                     if new_files:
-                        names[idx + 1:idx + 1] = new_files
-                        self.set_image_title(image_name, idx, len(names))
-                        self.update_nav_buttons(idx, len(names))
+                        self.names[idx + 1:idx + 1] = new_files
+                        self.set_image_title(image_name, idx, len(self.names))
+                        self.update_nav_buttons(idx, len(self.names))
+                        self.update_file_list(idx)
                     v = 2
                     continue
                 if v == 6:             # open recent file/folder
@@ -1305,9 +1563,10 @@ class App:
                     self.pending_recent = None
                     new_files = self.open_recent_path(path)
                     if new_files:
-                        names[idx + 1:idx + 1] = new_files
-                        self.set_image_title(image_name, idx, len(names))
-                        self.update_nav_buttons(idx, len(names))
+                        self.names[idx + 1:idx + 1] = new_files
+                        self.set_image_title(image_name, idx, len(self.names))
+                        self.update_nav_buttons(idx, len(self.names))
+                        self.update_file_list(idx)
                     v = 2
                     continue
                 if v == 0:
@@ -1340,7 +1599,14 @@ class App:
                     split_fill_color=split_fill_color,
                 ))
                 cropped_any_image = True
+                self.schedule_file_list_status_refresh()
             if v == -1: break # user closed app
+            if v == 7:
+                jump = self.pending_jump
+                self.pending_jump = None
+                if jump is not None and 0 <= jump < len(self.names):
+                    idx = jump
+                continue
             if v == 3:
                 if idx > 0:
                     idx -= 1

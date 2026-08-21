@@ -83,6 +83,27 @@
 		<object class="GtkMenu" id="menu_edit">
 		  <property name="visible">True</property>
 		  <child>
+		    <object class="GtkMenuItem" id="menuitem_undo">
+		      <property name="visible">True</property>
+		      <property name="label" translatable="yes">Undo</property>
+		      <property name="use_underline">True</property>
+		      <property name="sensitive">False</property>
+		    </object>
+		  </child>
+		  <child>
+		    <object class="GtkMenuItem" id="menuitem_redo">
+		      <property name="visible">True</property>
+		      <property name="label" translatable="yes">Redo</property>
+		      <property name="use_underline">True</property>
+		      <property name="sensitive">False</property>
+		    </object>
+		  </child>
+		  <child>
+		    <object class="GtkSeparatorMenuItem" id="separatormenuitem_edit_history">
+		      <property name="visible">True</property>
+		    </object>
+		  </child>
+		  <child>
 		    <object class="GtkMenuItem" id="menuitem_crop">
 		      <property name="visible">True</property>
 		      <property name="label" translatable="yes">Crop</property>

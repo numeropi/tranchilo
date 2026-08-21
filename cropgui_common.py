@@ -292,6 +292,34 @@ def split_output_names(target):
     return root + "-A" + ext, root + "-B" + ext
 
 
+def crop_output_paths(image_name, crop_subdir=False):
+    """Return (crop_path, split_a, split_b) for the default save location."""
+    image_name = os.path.abspath(image_name)
+    base = os.path.basename(image_name)
+    dirname = os.path.dirname(image_name)
+    root, ext = os.path.splitext(base)
+    if crop_subdir:
+        target = os.path.join(dirname, "crop", base)
+    else:
+        if root.endswith("-crop"):
+            crop_name = root + ext
+        else:
+            crop_name = root + "-crop" + ext
+        target = os.path.join(dirname, crop_name)
+    target_a, target_b = split_output_names(target)
+    return target, target_a, target_b
+
+
+def crop_output_status(image_name, crop_subdir=False):
+    """Return 'split', 'crop', or None based on existing output files."""
+    target, target_a, target_b = crop_output_paths(image_name, crop_subdir)
+    if os.path.isfile(target_a) or os.path.isfile(target_b):
+        return "split"
+    if os.path.isfile(target):
+        return "crop"
+    return None
+
+
 class CropTask(object):
     def __init__(self, log):
         self.log = log
@@ -562,6 +590,109 @@ class DragManagerBase(object):
         # Per-image override from the eyedropper (not saved to settings).
         self.split_fill_color_override = None
         self.picking_fill_color = False
+        self._undo_stack = []
+        self._redo_stack = []
+        self._drag_history_snapshot = None
+        self._applying_history = False
+        self._history_limit = 50
+
+    def _capture_history(self):
+        """Snapshot crop, rotation and split state for undo/redo."""
+        return (
+            self.top, self.left, self.right, self.bottom,
+            self.w, self.h,
+            self.round_x, self.round_y,
+            getattr(self, '_rotation', 1),
+            tuple(tuple(p) for p in self.split_points),
+            bool(self.split_customized),
+        )
+
+    def _rebuild_display_image(self):
+        """Rebuild display buffers for the current rotation; keep crop intact."""
+        if not hasattr(self, '_orig_image') or self._orig_image is None:
+            return
+        image = self.apply_rotation(self._orig_image)
+        self._image = image
+        if image.mode == 'P':
+            image_rgb = image.copy().convert("RGB")
+        else:
+            image_rgb = image
+        mult = len(image_rgb.mode)
+        self.blurred = image_rgb.copy().filter(
+            ImageFilter.SMOOTH_MORE).point([x // 2 for x in range(256)] * mult)
+        self.xor = image_rgb.copy().point([x ^ 128 for x in range(256)] * mult)
+
+    def _restore_history(self, state):
+        (top, left, right, bottom, w, h, round_x, round_y,
+         rotation, split_points, split_customized) = state
+        self._applying_history = True
+        try:
+            self.w, self.h = w, h
+            self.round_x, self.round_y = round_x, round_y
+            self._rotation = rotation
+            self.split_points = [list(p) for p in split_points]
+            self.split_customized = split_customized
+            self.top, self.left, self.right, self.bottom = top, left, right, bottom
+            self._rebuild_display_image()
+            self.image_set()
+            self.render()
+        finally:
+            self._applying_history = False
+        self._history_notify()
+
+    def _history_notify(self):
+        notify = getattr(self, 'on_history_changed', None)
+        if notify is not None:
+            notify()
+
+    def clear_history(self):
+        self._undo_stack = []
+        self._redo_stack = []
+        self._drag_history_snapshot = None
+        self._history_notify()
+
+    def push_history(self):
+        """Push current state before a user-driven change."""
+        if self._image is None or self._applying_history:
+            return
+        self._undo_stack.append(self._capture_history())
+        if len(self._undo_stack) > self._history_limit:
+            self._undo_stack.pop(0)
+        self._redo_stack = []
+        self._history_notify()
+
+    def _commit_drag_history(self):
+        before = self._drag_history_snapshot
+        self._drag_history_snapshot = None
+        if before is None or self._image is None or self._applying_history:
+            return
+        if before == self._capture_history():
+            return
+        self._undo_stack.append(before)
+        if len(self._undo_stack) > self._history_limit:
+            self._undo_stack.pop(0)
+        self._redo_stack = []
+        self._history_notify()
+
+    def can_undo(self):
+        return bool(self._undo_stack) and self._image is not None
+
+    def can_redo(self):
+        return bool(self._redo_stack) and self._image is not None
+
+    def undo(self, *args):
+        if not self.can_undo():
+            return False
+        self._redo_stack.append(self._capture_history())
+        self._restore_history(self._undo_stack.pop())
+        return True
+
+    def redo(self, *args):
+        if not self.can_redo():
+            return False
+        self._undo_stack.append(self._capture_history())
+        self._restore_history(self._redo_stack.pop())
+        return True
 
     def _reset_split_points(self):
         self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
@@ -592,6 +723,7 @@ class DragManagerBase(object):
 
     def split_reset(self):
         """Restore the default vertical split (no extra vertices)."""
+        self.push_history()
         self._reset_split_points()
         self.split_hover = False
         self.render()
@@ -617,6 +749,7 @@ class DragManagerBase(object):
         x1, y1 = self.split_points[seg_i + 1]
         xf = x0 + t * (x1 - x0)
         yf = y0 + t * (y1 - y0)
+        self.push_history()
         self.split_points.insert(seg_i + 1, [xf, yf])
         self._mark_split_customized()
         self.render()
@@ -645,6 +778,7 @@ class DragManagerBase(object):
         self.set_crop(top, left, right, bottom)
 
     def set_image(self, image):
+        keep_history = getattr(self, '_keep_history_on_set_image', False)
         if image is None:
             if hasattr(self, 'blurred'): del self.blurred
             if hasattr(self, 'xor'): del self.xor
@@ -653,12 +787,16 @@ class DragManagerBase(object):
             self._image = None
             self._reset_split_points()
             self.clear_split_fill_override()
+            if not keep_history:
+                self.clear_history()
         else:
             self._orig_image = image.copy()
             self._rotation = 1
             # New image: always start with a centered vertical split line.
             self._reset_split_points()
             self.clear_split_fill_override()
+            if not keep_history:
+                self.clear_history()
             self.image_or_rotation_changed()
 
     def apply_rotation(self, image):
@@ -951,6 +1089,7 @@ class DragManagerBase(object):
         DRAG_SPLIT: 'sb_h_double_arrow'}
 
     def drag_start(self, x, y, fixed=False):
+        self._drag_history_snapshot = self._capture_history()
         self.x0 = x
         self.y0 = y
         self.t0 = self.top
@@ -1094,6 +1233,7 @@ class DragManagerBase(object):
     def drag_end(self, x, y):
         if not hasattr(self, 'left') or self._image is None:
             self.state = DRAG_NONE
+            self._drag_history_snapshot = None
             return
         if (self.state == DRAG_SPLIT and self.split_drag_all
                 and not self.split_moved and self.split_edge_insert):
@@ -1107,12 +1247,15 @@ class DragManagerBase(object):
         self.split_drag_index = None
         self.set_crop(self.top, self.left, self.right, self.bottom)
         self.state = DRAG_NONE
+        self._commit_drag_history()
 
     def _flip_dimensions(self):
         self.w, self.h = self.h, self.w
         self.round_x, self.round_y = self.round_y, self.round_x
 
-    def rotate_ccw(self):
+    def rotate_ccw(self, record=False):
+        if record:
+            self.push_history()
         self._flip_dimensions()
         r = self.rotation
         if   r == 1: r = 8
@@ -1121,7 +1264,9 @@ class DragManagerBase(object):
         elif r == 6: r = 1
         self.rotation = r
 
-    def rotate_cw(self):
+    def rotate_cw(self, record=False):
+        if record:
+            self.push_history()
         self._flip_dimensions()
         r = self.rotation
         if   r == 1: r = 6
