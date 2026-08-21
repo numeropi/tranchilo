@@ -409,6 +409,8 @@ class DragManager(DragManagerBase):
         t, l, r, b = self.top, self.left, self.right, self.bottom
         saved_split = [list(p) for p in self.split_points]
         saved_split_customized = self.split_customized
+        # Keep the user's rotation (not only the EXIF orientation).
+        saved_rotation = getattr(self, '_rotation', 1) or 1
 
         image = self.copy_of_original
         # Must reset .w and .h since those may have been "rotated".
@@ -419,9 +421,8 @@ class DragManager(DragManagerBase):
         try:
             self.image = thumbnail
             self.rotation = 1
-            rotation = self.original_rotation
-            if rotation in (3, 6, 8):
-                while self.rotation != rotation:
+            if saved_rotation in (3, 6, 8):
+                while self.rotation != saved_rotation:
                     self.rotate_ccw()
             self.scale = new_scale
             # Avoid remapping split against the temporary full-image crop.
