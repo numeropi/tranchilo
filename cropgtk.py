@@ -254,7 +254,7 @@ class DragManager(DragManagerBase):
         DRAG_SPLIT: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW)}
 
     SPLIT_LINE_TOOLTIP = (
-        "Move it horizontally, or click to create a vertex.")
+        "Move it horizontally (Shift+Arrow keys), or click to create a vertex.")
 
     def idle_motion(self, x, y):
         i = self.g['image1']
@@ -438,6 +438,7 @@ class DragManager(DragManagerBase):
     # TODO: should the coords be limited to [min..max] here or in set_crop? 
     def key(self, w, e):
         ctrl = bool(e.state & gdk.ModifierType.CONTROL_MASK)
+        shift = bool(e.state & gdk.ModifierType.SHIFT_MASK)
         if self.image is None:
             if e.keyval == gdk.KEY_Escape: self.escape()
             elif e.keyval == gdk.KEY_q or e.string == 'q': self.close()
@@ -452,11 +453,15 @@ class DragManager(DragManagerBase):
                 return True
             self.escape()
         elif e.keyval == gdk.KEY_Return: self.done()
-        elif e.keyval == gdk.KEY_Left:
-            if self._nav_can_previous():
+        elif e.keyval in (gdk.KEY_Left, gdk.KEY_KP_Left):
+            if shift and self.split_mode:
+                self.nudge_split_horizontal(-0.01)
+            elif self._nav_can_previous():
                 self.previous()
-        elif e.keyval == gdk.KEY_Right:
-            if self._nav_can_next():
+        elif e.keyval in (gdk.KEY_Right, gdk.KEY_KP_Right):
+            if shift and self.split_mode:
+                self.nudge_split_horizontal(0.01)
+            elif self._nav_can_next():
                 self.escape()
         elif ctrl and e.keyval in (gdk.KEY_c, gdk.KEY_C): self.done()
         elif ctrl and e.keyval in (gdk.KEY_o, gdk.KEY_O):

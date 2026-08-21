@@ -728,6 +728,22 @@ class DragManagerBase(object):
         self.split_hover = False
         self.render()
 
+    def nudge_split_horizontal(self, delta, record=True):
+        """Move the whole split polyline horizontally by a fraction of width."""
+        if not self.split_points:
+            return False
+        xs = [p[0] for p in self.split_points]
+        delta = clamp(float(delta), -min(xs), 1.0 - max(xs))
+        if abs(delta) < 1e-12:
+            return False
+        if record:
+            self.push_history()
+        self.split_points = [
+            [xf + delta, yf] for xf, yf in self.split_points]
+        self._mark_split_customized()
+        self.render()
+        return True
+
     def split_create_vertex_at(self, x, y):
         """Insert a vertex on the split polyline nearest to screen (x, y)."""
         points = self._split_screen_points()
