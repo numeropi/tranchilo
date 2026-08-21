@@ -822,9 +822,9 @@ class App:
         refresh_btn = gtk.Button()
         refresh_btn.set_image(refresh_img)
         refresh_btn.set_relief(gtk.ReliefStyle.NONE)
-        refresh_btn.set_tooltip_text(_("Refresh crop/split status icons"))
-        refresh_btn.connect(
-            'clicked', lambda *_a: self.refresh_file_list_status())
+        refresh_btn.set_tooltip_text(
+            _("Refresh file list and crop/split status icons"))
+        refresh_btn.connect('clicked', self.refresh_file_list)
 
         header = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=4)
         header.set_margin_start(4)
@@ -1009,6 +1009,50 @@ class App:
         finally:
             self._file_list_updating = False
         return False  # for GLib.timeout_add one-shot
+
+    def refresh_file_list(self, *_args):
+        """Reload the list: drop missing files and refresh status icons."""
+        old_names = list(getattr(self, 'names', []) or [])
+        current_path = None
+        cur = getattr(self, 'current_idx', -1)
+        if 0 <= cur < len(old_names):
+            current_path = old_names[cur]
+
+        kept = []
+        removed = 0
+        for path in old_names:
+            if os.path.isfile(path):
+                kept.append(path)
+            else:
+                removed += 1
+        self.names = kept
+
+        new_idx = -1
+        current_gone = False
+        if current_path is not None:
+            try:
+                new_idx = self.names.index(current_path)
+            except ValueError:
+                current_gone = True
+                if self.names:
+                    new_idx = min(cur, len(self.names) - 1)
+                else:
+                    new_idx = -1
+
+        self.rebuild_file_list(new_idx)
+
+        if current_gone:
+            if self.names and new_idx >= 0:
+                self.drag.request_jump(new_idx)
+            else:
+                self.drag.escape()
+            if removed:
+                self.log(_("Removed %d missing file(s)") % removed)
+        elif removed:
+            self.log(_("Removed %d missing file(s); status updated") % removed)
+        else:
+            self.log(_("File list refreshed"))
+        return False
 
     def schedule_file_list_status_refresh(self, idx=None):
         """Poll for async crop/split outputs a few times after save."""
