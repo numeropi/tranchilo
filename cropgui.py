@@ -293,8 +293,9 @@ try:
         thumbnail = image.copy()
         thumbnail.thumbnail((drag.w//drag.scale, drag.h//drag.scale))
         drag.image = thumbnail
-        # Carry previous crop forward; Ctrl+Shift+Z restores that snapshot.
+        # Carry previous crop forward; Ctrl+Shift+Z uses prev / prev-1.
         drag.restore_prev_crop()
+        drag.set_crop_baseline()
 
         # get user input
         set_busy(0)

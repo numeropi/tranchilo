@@ -73,7 +73,7 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `Ctrl+S` | Toggle Split mode |
 | `Ctrl+Z` | Undo last crop/split/rotate change |
 | `Ctrl+Y` | Redo |
-| `Ctrl+Shift+Z` | Reset crop to the area carried from the previous image (after you change it on this one) |
+| `Ctrl+Shift+Z` | Reset crop to the 4 extremes saved when you last changed image |
 | `←` / `→` | Move split line horizontally (0.25%; Split mode) |
 | `Shift+←` / `Shift+→` | Move crop left edge (0.25%) |
 | `Shift+↑` / `Shift+↓` | Move crop bottom edge (0.25%) |
@@ -107,6 +107,8 @@ The specific external programs required are:
  * `exiftool` to clear the EXIF rotation flag from jpeg output images (debian package: libimage-exiftool-perl)
  * `convert` to rotate and crop other image types (debian package: imagemagick or graphicsmagick-imagemagick-compat)
  * `magick` on Windows (download from ImageMagick and install)
+ * Optional for Deskew Auto: Python packages `deskew` and `scikit-image`
+   (`pip install deskew scikit-image`) — Hough-based skew detection for scans.
 
 ## Installation
 

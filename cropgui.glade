@@ -407,7 +407,7 @@
 	  </child>
 
 	  <child>
-	    <object class="GtkSeparatorToolItem" id="separatortoolitem_settings">
+	    <object class="GtkSeparatorToolItem" id="separatortoolitem_deskew">
 	      <property name="visible">True</property>
 	      <property name="draw">True</property>
 	      <property name="visible_horizontal">True</property>
@@ -420,14 +420,15 @@
 	  </child>
 
 	  <child>
-	    <object class="GtkToolButton" id="toolbutton_settings">
+	    <object class="GtkToggleToolButton" id="toolbutton_deskew">
 	      <property name="visible">True</property>
-	      <property name="label" translatable="yes">Settings</property>
+	      <property name="label" translatable="yes">Deskew</property>
 	      <property name="use_underline">True</property>
-              <property name="icon_name">preferences-system</property>
+              <property name="icon_name">object-rotate-right</property>
 	      <property name="visible_horizontal">True</property>
 	      <property name="visible_vertical">True</property>
 	      <property name="is_important">False</property>
+	      <property name="active">False</property>
 	    </object>
 	    <packing>
 	      <property name="expand">False</property>

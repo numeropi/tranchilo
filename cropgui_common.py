@@ -40,7 +40,8 @@ def _(s): return s  # TODO: i18n
     DRAG_L,  DRAG_C, DRAG_R,
     DRAG_BL, DRAG_B, DRAG_BR,
     DRAG_SPLIT,
-) = list(range(11))
+    DRAG_DESKEW,
+) = list(range(12))
 
 DEFAULT_SPLIT_POINTS = ((0.5, 0.0), (0.5, 1.0))
 
@@ -774,6 +775,13 @@ class DragManagerBase(object):
         self.prev_w = self.prev_h = 0
         self.prev_top = self.prev_bottom = 0
         self.prev_left = self.prev_right = 0
+        # Crop extremes saved when leaving images (two levels):
+        #   _saved_crop_corners      = previous image (anterior)
+        #   _saved_crop_corners_prev1 = image before that (anterior-1)
+        # Reset uses prev1 when the current crop was not changed; otherwise prev.
+        self._saved_crop_corners = None
+        self._saved_crop_corners_prev1 = None
+        self._crop_baseline = None
         self.split_mode = False
         self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
         self.split_customized = False
@@ -796,6 +804,13 @@ class DragManagerBase(object):
         self._drag_history_snapshot = None
         self._applying_history = False
         self._history_limit = 50
+        # Deskew (ScanTailor-style) preview state.
+        self.deskew_mode = False
+        self.deskew_angle = 0.0
+        self.deskew_auto = True
+        self._deskew_geom = None
+        self._deskew_drag_start_angle = 0.0
+        self._deskew_drag_mouse0 = 0.0
 
     def _capture_history(self):
         """Snapshot crop, rotation and split state for undo/redo."""
@@ -1017,56 +1032,104 @@ class DragManagerBase(object):
         return True
 
     def save_prev_crop(self):
-        """Snapshot the current crop when leaving an image.
+        """Remember the current crop extremes when changing image.
 
-        That snapshot is re-applied on the next image (crop is maintained)
-        and is what Reset crop area / Ctrl+Shift+Z restores to after the
-        user changes the crop on the new image.
+        Keeps two levels: previous image and the one before that. The newest
+        snapshot is also used to carry the crop into the next image.
         """
         if self._image is None or self.w <= 0 or self.h <= 0:
             return False
+        top, left, right, bottom = (
+            int(self.top), int(self.left), int(self.right), int(self.bottom))
+        if right <= left or bottom <= top:
+            return False
+        corners = (top, left, right, bottom)
+        # Shift: current previous becomes previous-1.
+        if self._saved_crop_corners is not None:
+            self._saved_crop_corners_prev1 = self._saved_crop_corners
+        self._saved_crop_corners = corners
+        # Keep legacy fields in sync for any older call sites.
         self.prev_w = self.w
         self.prev_h = self.h
-        self.prev_top = int(self.top)
-        self.prev_bottom = int(self.bottom)
-        self.prev_left = int(self.left)
-        self.prev_right = int(self.right)
+        self.prev_top = top
+        self.prev_left = left
+        self.prev_right = right
+        self.prev_bottom = bottom
         self._history_notify()
         return True
 
-    def restore_prev_crop(self):
-        """Apply the snapshot from the previous image, clamped to this size."""
-        if not self.can_restore_prev_image_crop():
+    def set_crop_baseline(self):
+        """Record the crop applied when this image was opened (before edits)."""
+        if self._image is None or self.w <= 0 or self.h <= 0:
+            self._crop_baseline = None
+            return
+        self._crop_baseline = (
+            int(self.top), int(self.left), int(self.right), int(self.bottom))
+        self._history_notify()
+
+    def crop_matches_baseline(self):
+        """True if the crop was not changed since this image was opened."""
+        base = getattr(self, '_crop_baseline', None)
+        if base is None:
+            return True
+        return (
+            int(self.top), int(self.left), int(self.right), int(self.bottom)
+        ) == base
+
+    def _apply_crop_corners(self, corners):
+        """Apply (top, left, right, bottom), clamped to this image size."""
+        if corners is None or len(corners) != 4:
             return False
-        left = max(0, min(int(self.prev_left), max(self.w - 1, 0)))
-        right = max(left + 1, min(int(self.prev_right), self.w))
-        top = max(0, min(int(self.prev_top), max(self.h - 1, 0)))
-        bottom = max(top + 1, min(int(self.prev_bottom), self.h))
+        if self._image is None or self.w <= 0 or self.h <= 0:
+            return False
+        top, left, right, bottom = corners
+        left = max(0, min(int(left), max(self.w - 1, 0)))
+        right = max(left + 1, min(int(right), self.w))
+        top = max(0, min(int(top), max(self.h - 1, 0)))
+        bottom = max(top + 1, min(int(bottom), self.h))
+        if right <= left or bottom <= top:
+            return False
         self.set_crop(top, left, right, bottom)
         return True
 
+    def restore_prev_crop(self):
+        """Apply the previous-image crop (anterior), clamped to this size."""
+        return self._apply_crop_corners(
+            getattr(self, '_saved_crop_corners', None))
+
+    def _reset_target_crop_corners(self):
+        """Corners Reset should apply: prev-1 if untouched, else previous."""
+        if self._image is None or self.w <= 0 or self.h <= 0:
+            return None
+        prev = getattr(self, '_saved_crop_corners', None)
+        prev1 = getattr(self, '_saved_crop_corners_prev1', None)
+        if self.crop_matches_baseline():
+            if prev1 is not None and len(prev1) == 4:
+                return prev1
+            return None
+        if prev is not None and len(prev) == 4:
+            return prev
+        return None
+
     def can_restore_prev_image_crop(self):
-        """True when a previous-image crop snapshot is available."""
-        return (
-            self._image is not None
-            and getattr(self, 'prev_w', 0) > 0
-            and getattr(self, 'prev_h', 0) > 0
-            and self.w > 0 and self.h > 0
-        )
+        """True when Reset crop area has a useful snapshot to apply."""
+        return self._reset_target_crop_corners() is not None
 
     def restore_prev_image_crop(self, record=True):
-        """Reset crop to the snapshot taken when entering this image."""
+        """Reset crop: untouched → anterior-1; after edits → anterior."""
         if self._image is None:
             return False
-        if not self.can_restore_prev_image_crop():
+        corners = self._reset_target_crop_corners()
+        if corners is None:
             return False
         if record:
             self.push_history()
-        if not self.restore_prev_crop():
+        if not self._apply_crop_corners(corners):
             if record and self._undo_stack:
                 self._undo_stack.pop()
                 self._history_notify()
             return False
+        self._history_notify()
         return True
 
     def set_image(self, image):
@@ -1261,6 +1324,8 @@ class DragManagerBase(object):
 
     def rendered(self):
         if self.image is None: return None
+        if getattr(self, 'deskew_mode', False):
+            return self._rendered_deskew()
 
         t, l, r, b = self.get_screencorners()
 
@@ -1324,6 +1389,97 @@ class DragManagerBase(object):
                     fill=color, outline=color)
         return image
 
+    def _rendered_deskew(self):
+        """Preview: rotate image under a fixed alignment grid and circle."""
+        base = self.image.convert('RGB')
+        angle = float(getattr(self, 'deskew_angle', 0.0) or 0.0)
+        bg = (55, 55, 55)
+        rotated = base.rotate(
+            angle, resample=Image.BICUBIC, expand=True, fillcolor=bg)
+        rw, rh = rotated.size
+        # Circle must fit inside the canvas so the blue handles stay visible.
+        radius = int(0.5 * math.hypot(rw, rh)) + 16
+        pad = max(56, int(0.1 * max(rw, rh)), radius - rw // 2 + 20,
+                  radius - rh // 2 + 20)
+        cw, ch = rw + 2 * pad, rh + 2 * pad
+        canvas = Image.new('RGB', (cw, ch), bg)
+        ox = (cw - rw) // 2
+        oy = (ch - rh) // 2
+        canvas.paste(rotated, (ox, oy))
+        cx, cy = cw // 2, ch // 2
+        handle_r = max(9, min(cw, ch) // 80)
+        self._deskew_geom = {
+            'cw': cw, 'ch': ch, 'ox': ox, 'oy': oy,
+            'rw': rw, 'rh': rh, 'cx': cx, 'cy': cy, 'radius': radius,
+            'handle_r': handle_r,
+        }
+        draw = ImageDraw.Draw(canvas)
+        grid = (70, 130, 210)
+        step = max(16, min(cw, ch) // 28)
+        for x in range(0, cw, step):
+            draw.line([(x, 0), (x, ch - 1)], fill=grid)
+        for y in range(0, ch, step):
+            draw.line([(0, y), (cw - 1, y)], fill=grid)
+        axis = (50, 160, 255)
+        draw.line([(cx, 0), (cx, ch - 1)], fill=axis, width=2)
+        draw.line([(0, cy), (cw - 1, cy)], fill=axis, width=1)
+        draw.ellipse(
+            [cx - radius, cy - radius, cx + radius, cy + radius],
+            outline=axis, width=2)
+        # Blue drag points around the circle (ScanTailor-style handles).
+        handle_fill = (40, 140, 255)
+        handle_edge = (220, 240, 255)
+        hr = handle_r
+        for hx, hy in self._deskew_handle_positions():
+            draw.ellipse(
+                [hx - hr - 1, hy - hr - 1, hx + hr + 1, hy + hr + 1],
+                fill=handle_edge)
+            draw.ellipse(
+                [hx - hr, hy - hr, hx + hr, hy + hr],
+                fill=handle_fill, outline=(255, 255, 255))
+        return canvas
+
+    def _deskew_handle_positions(self):
+        """Blue handle centres on the deskew circle (N/E/S/W + diagonals)."""
+        g = getattr(self, '_deskew_geom', None)
+        if not g:
+            return []
+        cx, cy, rad = g['cx'], g['cy'], g['radius']
+        pts = []
+        # Eight points evenly around the circle for easy grabbing.
+        for deg in (0, 45, 90, 135, 180, 225, 270, 315):
+            rad_a = math.radians(deg)
+            pts.append((
+                int(round(cx + rad * math.cos(rad_a))),
+                int(round(cy - rad * math.sin(rad_a))),
+            ))
+        return pts
+
+    def _deskew_hit_handle(self, x, y):
+        g = getattr(self, '_deskew_geom', None)
+        if not g:
+            return False
+        hr = g.get('handle_r', 9) + 10
+        hr2 = hr * hr
+        for hx, hy in self._deskew_handle_positions():
+            if (x - hx) ** 2 + (y - hy) ** 2 <= hr2:
+                return True
+        # Also allow dragging near the circle rim between handles.
+        cx, cy, rad = g['cx'], g['cy'], g['radius']
+        dist = math.hypot(x - cx, y - cy)
+        return abs(dist - rad) <= 16
+
+    def _deskew_mouse_angle(self, x, y):
+        g = getattr(self, '_deskew_geom', None)
+        if not g:
+            return 0.0
+        return math.degrees(math.atan2(-(y - g['cy']), x - g['cx']))
+
+    def set_deskew_angle(self, angle, render=True):
+        self.deskew_angle = clamp(float(angle), -45.0, 45.0)
+        if render:
+            self.render()
+
     def _split_screen_points(self):
         """Return split vertices in display coordinates, top to bottom."""
         t, l, r, b = self.get_screencorners()
@@ -1381,6 +1537,11 @@ class DragManagerBase(object):
         return hover
 
     def classify(self, x, y):
+        if getattr(self, 'deskew_mode', False):
+            if self._deskew_hit_handle(x, y):
+                return DRAG_DESKEW
+            return DRAG_NONE
+
         if self.split_mode and self._hit_split(x, y) is not None:
             return DRAG_SPLIT
 
@@ -1416,7 +1577,9 @@ class DragManagerBase(object):
         DRAG_T: 'top_side',
         DRAG_B: 'bottom_side',
         DRAG_C: 'fleur',
-        DRAG_SPLIT: 'sb_h_double_arrow'}
+        DRAG_SPLIT: 'sb_h_double_arrow',
+        DRAG_DESKEW: 'exchange',
+    }
 
     def drag_start(self, x, y, fixed=False):
         self._drag_history_snapshot = self._capture_history()
@@ -1433,6 +1596,19 @@ class DragManagerBase(object):
         self.split_y0 = None
         self.split_moved = False
         self.split_edge_insert = None
+
+        if getattr(self, 'deskew_mode', False):
+            if self._deskew_hit_handle(x, y):
+                self.state = DRAG_DESKEW
+                self._deskew_drag_mouse0 = self._deskew_mouse_angle(x, y)
+                self._deskew_drag_start_angle = float(self.deskew_angle)
+                self.deskew_auto = False
+                notify = getattr(self, 'on_deskew_manual', None)
+                if notify is not None:
+                    notify()
+            else:
+                self.state = DRAG_NONE
+            return
 
         if self.split_mode:
             hit = self._hit_split(x, y)
@@ -1477,6 +1653,20 @@ class DragManagerBase(object):
             self.fixed_ratio = False
 
     def drag_continue(self, x, y):
+        if self.state == DRAG_DESKEW:
+            mouse = self._deskew_mouse_angle(x, y)
+            delta = mouse - self._deskew_drag_mouse0
+            # Normalize delta to [-180, 180]
+            while delta > 180:
+                delta -= 360
+            while delta < -180:
+                delta += 360
+            self.set_deskew_angle(self._deskew_drag_start_angle + delta)
+            notify = getattr(self, 'on_deskew_angle_changed', None)
+            if notify is not None:
+                notify(self.deskew_angle)
+            return
+
         if self.state == DRAG_SPLIT:
             t, l, r, b = self.get_corners()
             width = float(max(r - l, 1))
@@ -1565,6 +1755,13 @@ class DragManagerBase(object):
             self.state = DRAG_NONE
             self._drag_history_snapshot = None
             return
+        if self.state == DRAG_DESKEW:
+            self.state = DRAG_NONE
+            self._drag_history_snapshot = None
+            notify = getattr(self, 'on_deskew_angle_changed', None)
+            if notify is not None:
+                notify(self.deskew_angle)
+            return
         if (self.state == DRAG_SPLIT and self.split_drag_all
                 and not self.split_moved and self.split_edge_insert):
             # Click on the line (no drag): insert a vertex.
@@ -1637,6 +1834,127 @@ def image_round(i):
         return x * 8, y * 8
     else:
         return 1, 1
+
+
+def detect_skew_angle(image, limit=15.0, coarse=0.5, fine=0.05):
+    """Estimate deskew angle in degrees (CCW positive, PIL convention).
+
+    Prefers the specialized ``deskew`` package (Hough-based via scikit-image).
+    Falls back to a projection-profile search if it is not installed.
+    """
+    try:
+        import numpy as np
+        from deskew import determine_skew
+    except ImportError:
+        np = None
+        determine_skew = None
+
+    gray = image.convert("L")
+    # Downscale large pages for speed; keep enough detail for line detection.
+    max_w = 1200
+    if gray.size[0] > max_w:
+        nh = max(1, int(round(gray.size[1] * (max_w / float(gray.size[0])))))
+        gray = gray.resize((max_w, nh), Image.BILINEAR)
+
+    if determine_skew is not None and np is not None:
+        arr = np.asarray(gray)
+        try:
+            # deskew.accepts min/max in degrees; return value is degrees CCW.
+            angle = determine_skew(
+                arr,
+                min_angle=-float(limit),
+                max_angle=float(limit),
+            )
+        except TypeError:
+            # Older deskew builds may not accept min_angle/max_angle.
+            angle = determine_skew(arr)
+        except Exception:
+            angle = None
+        if angle is not None and not (isinstance(angle, float) and math.isnan(angle)):
+            ang = float(angle)
+            ang = clamp(ang, -float(limit), float(limit))
+            return round(ang, 2)
+
+    # Fallback: horizontal projection-profile variance (numpy only).
+    if np is None:
+        try:
+            import numpy as np
+        except ImportError:
+            return 0.0
+
+    def score(angle):
+        rot = gray.rotate(angle, resample=Image.BILINEAR, fillcolor=255)
+        arr = np.asarray(rot, dtype=np.float32)
+        proj = (255.0 - arr).mean(axis=1)
+        return float(proj.var())
+
+    best_angle = 0.0
+    best_score = -1.0
+    angle = -float(limit)
+    while angle <= limit + 1e-9:
+        s = score(angle)
+        if s > best_score:
+            best_score = s
+            best_angle = angle
+        angle += coarse
+
+    lo = max(-limit, best_angle - coarse)
+    hi = min(limit, best_angle + coarse)
+    angle = lo
+    while angle <= hi + 1e-9:
+        s = score(angle)
+        if s > best_score:
+            best_score = s
+            best_angle = angle
+        angle += fine
+
+    return round(float(best_angle), 2)
+
+
+def apply_deskew_to_file(path, angle_deg):
+    """Rotate image file by angle_deg (CCW) and overwrite. Return error or None."""
+    path = os.path.abspath(path)
+    if abs(float(angle_deg)) < 1e-6:
+        return None
+    tmp = path + ".cropgui-deskewtmp"
+    try:
+        img = Image.open(path)
+        fmt = (img.format or "").upper()
+        # Expand so corners are kept; fill with white (scans) / near-black fallback.
+        fill = (255, 255, 255) if img.mode in ("RGB", "L") else 255
+        if img.mode == "RGBA":
+            fill = (255, 255, 255, 255)
+        rotated = img.rotate(
+            float(angle_deg), resample=Image.BICUBIC, expand=True, fillcolor=fill)
+        save_kw = {}
+        if fmt in ("JPEG", "MPO") or path.lower().endswith((".jpg", ".jpeg")):
+            if rotated.mode not in ("RGB", "L"):
+                rotated = rotated.convert("RGB")
+            save_kw["quality"] = 95
+            if "exif" in getattr(img, "info", {}):
+                save_kw["exif"] = img.info["exif"]
+            rotated.save(tmp, format="JPEG", **save_kw)
+            os.replace(tmp, path)
+            subprocess.call(
+                ["exiftool", "-overwrite_original", "-Orientation=1", "-n", path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            if fmt:
+                rotated.save(tmp, format=fmt, **save_kw)
+            else:
+                rotated.save(tmp, **save_kw)
+            os.replace(tmp, path)
+    except (OSError, IOError, ValueError) as detail:
+        return str(detail)
+    finally:
+        try:
+            if os.path.isfile(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+    return None
 
 
 def rotate_image_file(path, direction):
