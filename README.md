@@ -71,8 +71,9 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | Open combo | Choose **Open File...** or **Open Dir...** |
 | `Ctrl+C` / `Enter` | Crop (save) |
 | `Ctrl+S` | Toggle Split mode |
-| `Escape` / `Right` / `Down` / `n` | Next image (when available) |
-| `Left` / `Up` | Previous image (when available) |
+| `←` / `→` | Move split line horizontally (0.25%; Split mode) |
+| `Escape` / `↓` / `n` | Next image (when available) |
+| `↑` | Previous image (when available) |
 | `s` | Save and stay on current image |
 | `q` | Quit |
 | `,` / `<` | Rotate left |
