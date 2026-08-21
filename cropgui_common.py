@@ -976,6 +976,8 @@ class DragManagerBase(object):
         reverse: True to treat the upper bound as the origin
         """
         a, b = sorted((int(a), int(b)))
+        r = max(int(r), 1)
+        lim = max(int(lim), 0)
         if reverse:
             a = lim - ((((lim - a) + r - 1) // r) * r)
             # Rotation of non-ICU-aligned images can push bounds outside
@@ -993,6 +995,15 @@ class DragManagerBase(object):
         if self.round_right_and_bottom:
                 b = (b - a) // r * r + a
 
+        # Never leave the image: keep 0 <= a < b <= lim when possible.
+        a = clamp(a, 0, lim)
+        b = clamp(b, 0, lim)
+        if lim > 0 and b <= a:
+            if a >= lim:
+                a = max(0, lim - r)
+                b = lim
+            else:
+                b = min(lim, a + r)
         return a, b
 
     def get_corners(self):
@@ -1000,8 +1011,19 @@ class DragManagerBase(object):
 
     def get_screencorners(self):
         t, l, r, b = self.get_corners()
-        return(int(t/int(self.scale)), int(l/int(self.scale)),
-               int(r/int(self.scale)), int(b/int(self.scale)))
+        s = max(int(self.scale), 1)
+        t, l, r, b = int(t / s), int(l / s), int(r / s), int(b / s)
+        if self.image is not None:
+            iw, ih = self.image.size
+            t = clamp(t, 0, ih)
+            l = clamp(l, 0, iw)
+            r = clamp(r, 0, iw)
+            b = clamp(b, 0, ih)
+            if r <= l and iw > 0:
+                r = min(iw, l + 1)
+            if b <= t and ih > 0:
+                b = min(ih, t + 1)
+        return t, l, r, b
 
     def describe_ratio(self):
         w = self.right - self.left
@@ -1055,6 +1077,11 @@ class DragManagerBase(object):
 
         self.top, self.bottom = self.fix(top, bottom, self.h, self.round_y, self.rotation in (3, 8))
         self.left, self.right = self.fix(left, right, self.w, self.round_x, self.rotation in (3, 6))
+        # Belt-and-suspenders: crop must stay inside the image.
+        self.top = clamp(self.top, 0, max(self.h - 1, 0))
+        self.left = clamp(self.left, 0, max(self.w - 1, 0))
+        self.bottom = clamp(self.bottom, min(self.top + 1, self.h), self.h)
+        self.right = clamp(self.right, min(self.left + 1, self.w), self.w)
 
         if abs_pts is not None:
             new_w = float(max(self.right - self.left, 1))
@@ -1106,15 +1133,27 @@ class DragManagerBase(object):
             draw.line([r-dx, t, r-dx, b], fill=0)
             image = Image.composite(image, self.xor, mask)
 
-            # Outer crop border in soft yellow.
+            # Outer crop border in soft yellow. Keep the stroke fully inside
+            # the image (and on the inner side of the exclusive crop edges).
             draw = ImageDraw.Draw(image)
             soft_yellow = (255, 230, 120)
             color = {'RGB': soft_yellow, 'RGBA': soft_yellow + (255,)}.get(
                 image.mode, 220)
-            draw.line([l, t, r, t], fill=color, width=2)
-            draw.line([l, b, r, b], fill=color, width=2)
-            draw.line([l, t, l, b], fill=color, width=2)
-            draw.line([r, t, r, b], fill=color, width=2)
+            stroke = 2
+            half = stroke // 2
+            iw, ih = image.size
+            x0 = clamp(l, half, max(half, iw - 1 - half))
+            y0 = clamp(t, half, max(half, ih - 1 - half))
+            x1 = clamp(max(l, r - 1), half, max(half, iw - 1 - half))
+            y1 = clamp(max(t, b - 1), half, max(half, ih - 1 - half))
+            if x1 < x0:
+                x0 = x1 = clamp((l + r) // 2, half, max(half, iw - 1 - half))
+            if y1 < y0:
+                y0 = y1 = clamp((t + b) // 2, half, max(half, ih - 1 - half))
+            draw.line([x0, y0, x1, y0], fill=color, width=stroke)
+            draw.line([x0, y1, x1, y1], fill=color, width=stroke)
+            draw.line([x0, y0, x0, y1], fill=color, width=stroke)
+            draw.line([x1, y0, x1, y1], fill=color, width=stroke)
 
         if self.split_mode:
             points = self._split_screen_points()
