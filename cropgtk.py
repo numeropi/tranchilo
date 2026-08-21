@@ -796,8 +796,42 @@ class App:
             return _("%s — cropped output found") % base
         return base
 
-    def update_file_list(self, current_idx=None):
-        """Rebuild the side list from self.names and highlight current_idx."""
+    def _file_list_iter_for_index(self, idx):
+        """Return TreeIter for list row with given file index, or None."""
+        if self.file_store is None or idx < 0:
+            return None
+        # Indices match row order while store and names stay in sync.
+        try:
+            row = self.file_store[idx]
+            if row[2] == idx:
+                return row.iter
+        except (IndexError, ValueError, TypeError):
+            pass
+        it = self.file_store.get_iter_first()
+        while it is not None:
+            if self.file_store[it][2] == idx:
+                return it
+            it = self.file_store.iter_next(it)
+        return None
+
+    def refresh_file_list_indices(self, indices):
+        """Refresh crop/split icons for specific file indices only."""
+        if self.file_store is None or not indices:
+            return False
+        crop_subdir = bool(self.crop_subdir)
+        for idx in indices:
+            if idx is None or idx < 0 or idx >= len(self.names):
+                continue
+            it = self._file_list_iter_for_index(idx)
+            if it is None:
+                continue
+            status = crop_output_status(self.names[idx], crop_subdir)
+            self.file_store[it][0] = self._status_icon_name(status)
+            self.file_store[it][1] = os.path.basename(self.names[idx])
+        return False
+
+    def rebuild_file_list(self, current_idx=None):
+        """Rebuild the side list from self.names (call when names change)."""
         if self.file_store is None:
             return
         if current_idx is None:
@@ -825,6 +859,33 @@ class App:
         finally:
             self._file_list_updating = False
 
+    def sync_file_list_selection(self, current_idx, refresh_from_idx=None):
+        """Move highlight without rebuilding; refresh icon of the left image."""
+        if self.file_store is None:
+            return
+        if refresh_from_idx is not None and refresh_from_idx != current_idx:
+            self.refresh_file_list_indices([refresh_from_idx])
+        self._file_list_updating = True
+        try:
+            sel = self.file_tree.get_selection() if self.file_tree else None
+            if sel is None:
+                return
+            if current_idx is None or current_idx < 0:
+                sel.unselect_all()
+                return
+            it = self._file_list_iter_for_index(current_idx)
+            if it is None:
+                return
+            path = self.file_store.get_path(it)
+            sel.select_path(path)
+            self.file_tree.scroll_to_cell(path, None, False, 0.0, 0.0)
+        finally:
+            self._file_list_updating = False
+
+    def update_file_list(self, current_idx=None):
+        """Full rebuild + selection (only when the opened-names set changes)."""
+        self.rebuild_file_list(current_idx)
+
     def on_file_list_query_tooltip(self, tree, x, y, keyboard_mode, tooltip):
         ok, tx, ty, model, path, it = tree.get_tooltip_context(
             x, y, keyboard_mode)
@@ -839,27 +900,32 @@ class App:
         tree.set_tooltip_row(tooltip, path)
         return True
 
-    def refresh_file_list_status(self):
-        """Update crop/split icons without changing selection."""
+    def refresh_file_list_status(self, idx=None):
+        """Update crop/split icons. If idx is set, only that row; else all."""
         if self.file_store is None:
             return False
+        if idx is not None:
+            return self.refresh_file_list_indices([idx])
         crop_subdir = bool(self.crop_subdir)
         self._file_list_updating = True
         try:
             for row in self.file_store:
-                idx = row[2]
-                if 0 <= idx < len(self.names):
-                    status = crop_output_status(self.names[idx], crop_subdir)
+                i = row[2]
+                if 0 <= i < len(self.names):
+                    status = crop_output_status(self.names[i], crop_subdir)
                     row[0] = self._status_icon_name(status)
-                    row[1] = os.path.basename(self.names[idx])
+                    row[1] = os.path.basename(self.names[i])
         finally:
             self._file_list_updating = False
         return False  # for GLib.timeout_add one-shot
 
-    def schedule_file_list_status_refresh(self):
+    def schedule_file_list_status_refresh(self, idx=None):
         """Poll for async crop/split outputs a few times after save."""
+        if idx is None:
+            idx = getattr(self, 'current_idx', None)
         for delay in (400, 1200, 3000):
-            GLib.timeout_add(delay, self.refresh_file_list_status)
+            GLib.timeout_add(
+                delay, lambda i=idx: self.refresh_file_list_status(i))
 
     def on_file_list_selection_changed(self, selection):
         if self._file_list_updating:
@@ -1180,12 +1246,13 @@ class App:
 
     def show_idle(self):
         self.drag.image = None
+        prev = self.current_idx
         self.current_idx = -1
         self['window1'].set_title(_("CropGTK"))
         self.log(_("Open a file to start cropping"))
         self.update_nav_buttons(0, 0)
         self.update_zoom_buttons()
-        self.update_file_list(-1)
+        self.sync_file_list_selection(-1, refresh_from_idx=prev)
 
     def set_image_title(self, image_name, index, total):
         base = os.path.basename(image_name)
@@ -1478,12 +1545,13 @@ class App:
                 continue
 
             image_name = self.names[idx]
+            prev_idx = self.current_idx
             self.current_idx = idx
             drag.save_prev_crop()
             drag.round_right_and_bottom = self.round_right_and_bottom
             self.set_image_title(image_name, idx, len(self.names))
             self.update_nav_buttons(idx, len(self.names))
-            self.update_file_list(idx)
+            self.sync_file_list_selection(idx, refresh_from_idx=prev_idx)
             self.set_busy()
             try:
                 image = Image.open(image_name)
@@ -1599,7 +1667,7 @@ class App:
                     split_fill_color=split_fill_color,
                 ))
                 cropped_any_image = True
-                self.schedule_file_list_status_refresh()
+                self.schedule_file_list_status_refresh(idx)
             if v == -1: break # user closed app
             if v == 7:
                 jump = self.pending_jump
