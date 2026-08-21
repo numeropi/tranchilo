@@ -824,13 +824,25 @@ class DragManagerBase(object):
 
         edge: 'left' or 'bottom'
         frac: signed fraction (e.g. -0.0025 moves left/up)
+
+        Deltas are snapped to the JPEG iMCU grid so a small move toward the
+        inside of the crop is not undone by fix() rounding down.
         """
         if self._image is None or self.w <= 0 or self.h <= 0:
             return False
-        if edge == 'left':
-            delta = int(round(self.w * float(frac)))
+
+        def _mcu_delta(size, frac, round_u):
+            delta = int(round(size * float(frac)))
+            ru = max(int(round_u or 1), 1)
             if delta == 0:
                 delta = 1 if frac > 0 else -1
+            # At least one MCU step in the intended direction.
+            mag = max(abs(delta), ru)
+            mag = ((mag + ru - 1) // ru) * ru
+            return mag if frac > 0 else -mag
+
+        if edge == 'left':
+            delta = _mcu_delta(self.w, frac, self.round_x)
             new_left = clamp(self.left + delta, 0, self.right - 1)
             if new_left == self.left:
                 return False
@@ -839,9 +851,9 @@ class DragManagerBase(object):
             self.set_crop(self.top, new_left, self.right, self.bottom)
             return True
         if edge == 'bottom':
-            delta = int(round(self.h * float(frac)))
-            if delta == 0:
-                delta = 1 if frac > 0 else -1
+            # Bottom is only MCU-aligned when round_right_and_bottom is set.
+            round_u = self.round_y if self.round_right_and_bottom else 1
+            delta = _mcu_delta(self.h, frac, round_u)
             new_bottom = clamp(self.bottom + delta, self.top + 1, self.h)
             if new_bottom == self.bottom:
                 return False
