@@ -1010,20 +1010,26 @@ class DragManagerBase(object):
         return True
 
     def save_prev_crop(self):
+        """Snapshot the current crop when leaving an image.
+
+        That snapshot is re-applied on the next image (crop is maintained)
+        and is what Reset crop area / Ctrl+Shift+Z restores to after the
+        user changes the crop on the new image.
+        """
+        if self._image is None or self.w <= 0 or self.h <= 0:
+            return False
         self.prev_w = self.w
         self.prev_h = self.h
-        self.prev_top = getattr(self, 'top', 0)
-        self.prev_bottom = getattr(self, 'bottom', 0)
-        self.prev_left = getattr(self, 'left', 0)
-        self.prev_right = getattr(self, 'right', 0)
+        self.prev_top = int(self.top)
+        self.prev_bottom = int(self.bottom)
+        self.prev_left = int(self.left)
+        self.prev_right = int(self.right)
+        self._history_notify()
+        return True
 
     def restore_prev_crop(self):
-        """Re-apply the last crop rect, clamped to the current image size.
-
-        Call after the next image is loaded and EXIF rotation is applied.
-        Split lines are intentionally not restored (reset in set_image).
-        """
-        if self.prev_w <= 0 or self.prev_h <= 0 or self.w <= 0 or self.h <= 0:
+        """Apply the snapshot from the previous image, clamped to this size."""
+        if not self.can_restore_prev_image_crop():
             return False
         left = max(0, min(int(self.prev_left), max(self.w - 1, 0)))
         right = max(left + 1, min(int(self.prev_right), self.w))
@@ -1033,7 +1039,7 @@ class DragManagerBase(object):
         return True
 
     def can_restore_prev_image_crop(self):
-        """True when a previous-image crop rectangle is available to restore."""
+        """True when a previous-image crop snapshot is available."""
         return (
             self._image is not None
             and getattr(self, 'prev_w', 0) > 0
@@ -1042,13 +1048,14 @@ class DragManagerBase(object):
         )
 
     def restore_prev_image_crop(self, record=True):
-        """User action: reset crop to the rectangle from the previous image."""
+        """Reset crop to the snapshot taken when entering this image."""
         if self._image is None:
+            return False
+        if not self.can_restore_prev_image_crop():
             return False
         if record:
             self.push_history()
         if not self.restore_prev_crop():
-            # Nothing stored yet (e.g. first image): drop empty history entry.
             if record and self._undo_stack:
                 self._undo_stack.pop()
                 self._history_notify()
@@ -1085,13 +1092,12 @@ class DragManagerBase(object):
 
     def image_or_rotation_changed(self):
         self._image = image = self.apply_rotation(self._orig_image)
-        # If new image size matches previous image size then preserve previous crop rect
-        if self.w == 0 or self.w != self.prev_w or self.h != self.prev_h:
-            self.top, self.bottom = self.fix(0, self.h, self.h, self.round_y, self.rotation in (3, 8))
-            self.left, self.right = self.fix(0, self.w, self.w, self.round_x, self.rotation in (3, 6))
-        else:
-            self.top, self.bottom = self.prev_top, self.prev_bottom
-            self.left, self.right = self.prev_left, self.prev_right
+        # Always start from a full-frame crop. The remembered rectangle from
+        # the previous image is applied only via Reset crop area (Ctrl+Shift+Z).
+        self.top, self.bottom = self.fix(
+            0, self.h, self.h, self.round_y, self.rotation in (3, 8))
+        self.left, self.right = self.fix(
+            0, self.w, self.w, self.round_x, self.rotation in (3, 6))
         if image.mode == 'P':
             image_rgb = image.copy().convert("RGB")
         else:

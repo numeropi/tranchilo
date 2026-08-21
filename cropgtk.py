@@ -491,7 +491,10 @@ class DragManager(DragManagerBase):
         elif ctrl and e.keyval in (gdk.KEY_minus, gdk.KEY_KP_Subtract):
             self.zoom("out")
         elif ctrl and shift and e.keyval in (gdk.KEY_z, gdk.KEY_Z):
-            self.restore_prev_image_crop()
+            if self.restore_prev_image_crop():
+                self.g.log(_("Crop area reset to previous"))
+            else:
+                self.g.log(_("No previous crop area to restore"))
         elif ctrl and e.keyval in (gdk.KEY_z, gdk.KEY_Z):
             self.undo()
         elif ctrl and e.keyval in (gdk.KEY_y, gdk.KEY_Y):
@@ -841,6 +844,7 @@ class App:
         file_scroll.add(tree)
 
         side = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)
+        side.set_size_request(220, -1)
         side.pack_start(header, False, False, 0)
         side.pack_start(file_scroll, True, True, 0)
 
@@ -850,20 +854,32 @@ class App:
         except ValueError:
             scroll_idx = -1
         vbox.remove(scroll)
+        # resize=True on image; do not shrink the Files strip to zero width.
         paned.pack1(scroll, True, True)
-        paned.pack2(side, False, True)
+        paned.pack2(side, False, False)
         vbox.pack_start(paned, True, True, 0)
         if scroll_idx >= 0:
             vbox.reorder_child(paned, scroll_idx)
-        # Keep image area dominant; list stays a side strip.
-        paned.set_position(max_w - 240 if max_w > 400 else 600)
         paned.show_all()
         self.file_tree = tree
         self.file_paned = paned
         self.file_tree.set_has_tooltip(True)
         self.file_tree.connect('query-tooltip', self.on_file_list_query_tooltip)
         self._file_tooltip_connected = True
+        self._file_paned_placed = False
+        paned.connect('size-allocate', self._on_file_paned_size_allocate)
         self.update_file_list_title()
+
+    def _on_file_paned_size_allocate(self, paned, allocation):
+        """Place the divider once the paned has a real width (after map/maximize)."""
+        if getattr(self, '_file_paned_placed', False):
+            return
+        width = allocation.width
+        if width < 400:
+            return
+        self._file_paned_placed = True
+        # Leave ~240px for the Files sidebar on the right.
+        paned.set_position(max(width - 240, width * 2 // 3))
 
     def _status_icon_name(self, status):
         if status == "split":
@@ -1388,7 +1404,7 @@ class App:
             ('menuitem_undo', self.drag.undo),
             ('menuitem_redo', self.drag.redo),
             ('menuitem_reset_crop',
-             lambda *a: self.drag.restore_prev_image_crop()),
+             lambda *a: self._on_reset_crop_area()),
             ('menuitem_crop', self.drag.done),
             ('menuitem_rotate_left', self.drag.ccw),
             ('menuitem_rotate_right', self.drag.cw),
@@ -1403,6 +1419,12 @@ class App:
             if item is not None:
                 item.connect('activate', handler)
         self.update_history_menu()
+
+    def _on_reset_crop_area(self, *_args):
+        if self.drag.restore_prev_image_crop():
+            self.log(_("Crop area reset to previous"))
+        else:
+            self.log(_("No previous crop area to restore"))
 
     def update_history_menu(self):
         drag = getattr(self, 'drag', None)
@@ -1949,7 +1971,8 @@ class App:
             if rotation in (3,6,8):
                 while drag.rotation != rotation:
                     drag.rotate_ccw()
-            # Keep previous crop box for the next image; split was reset in set_image.
+            # Carry the previous image's crop into this one; Reset crop area
+            # (Ctrl+Shift+Z) restores that same snapshot if the user edits it.
             drag.restore_prev_crop()
             drag.clear_history()
             drag.fit_scale = fit_scale
