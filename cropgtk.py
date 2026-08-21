@@ -237,7 +237,6 @@ class DragManager(DragManagerBase):
             return
         x, y = self.coords(event)
         if event.state & gdk.ModifierType.BUTTON1_MASK:
-            x, y = self._zoom_toward_drag_cursor(x, y)
             self.drag_continue(x, y)
         else:
             self.idle_motion(x, y)
@@ -382,7 +381,7 @@ class DragManager(DragManagerBase):
     # Zoom adjusts display scale in small steps (lower scale = larger image).
     # The image lives in a ScrolledWindow so zooming in adds scrollbars
     # instead of growing the window.
-    def zoom(self, in_out, apply_now=False):
+    def zoom(self, in_out):
         if self.image is None or not hasattr(self, 'copy_of_original'):
             return
         if in_out == "in":
@@ -424,63 +423,7 @@ class DragManager(DragManagerBase):
         finally:
             self._keep_history_on_set_image = False
         self.g.update_zoom_buttons()
-        if apply_now:
-            if self.idle is not None:
-                GLib.source_remove(self.idle)
-            self.idle = 1
-            self.do_render()
-        else:
-            self.render()
-
-    def _zoom_toward_drag_cursor(self, x, y):
-        """Zoom in while dragging until the pointer lies on the image.
-
-        Keeps crop-drag math consistent by remapping screen anchors.
-        """
-        if self.state in (DRAG_NONE, DRAG_SPLIT) or self.image is None:
-            return x, y
-        for _ in range(16):
-            if int(getattr(self, 'scale', 1) or 1) <= 1:
-                break
-            iw, ih = self.image.size
-            if 0 <= x < iw and 0 <= y < ih:
-                break
-            old_scale = float(self.scale)
-            self.zoom("in", apply_now=True)
-            new_scale = float(self.scale)
-            if new_scale >= old_scale:
-                break
-            factor = old_scale / new_scale
-            x *= factor
-            y *= factor
-            self.x0 *= factor
-            self.y0 *= factor
-        self._scroll_point_into_view(x, y)
-        return x, y
-
-    def _scroll_point_into_view(self, x, y):
-        """Scroll the image pane so (x, y) in image coords stays visible."""
-        sw = self.g['scrolledwindow1']
-        if sw is None:
-            return
-        hadj = sw.get_hadjustment()
-        vadj = sw.get_vadjustment()
-        if hadj is not None:
-            page = hadj.get_page_size()
-            val = hadj.get_value()
-            upper = hadj.get_upper()
-            if x < val:
-                hadj.set_value(max(hadj.get_lower(), x))
-            elif x > val + page:
-                hadj.set_value(min(max(hadj.get_lower(), upper - page), x - page))
-        if vadj is not None:
-            page = vadj.get_page_size()
-            val = vadj.get_value()
-            upper = vadj.get_upper()
-            if y < val:
-                vadj.set_value(max(vadj.get_lower(), y))
-            elif y > val + page:
-                vadj.set_value(min(max(vadj.get_lower(), upper - page), y - page))
+        self.render()
 
     def scroll_zoom(self, w, event):
         if self.image is None:
