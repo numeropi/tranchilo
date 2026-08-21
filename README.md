@@ -75,6 +75,8 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `Ctrl+Y` | Redo |
 | `Ctrl+Shift+Z` | Reset crop to previous image's crop area |
 | `←` / `→` | Move split line horizontally (0.25%; Split mode) |
+| `Shift+←` / `Shift+→` | Move crop left edge (0.25%) |
+| `Shift+↑` / `Shift+↓` | Move crop bottom edge (0.25%) |
 | `Escape` / `↓` / `n` | Next image (when available) |
 | `↑` | Previous image (when available) |
 | `s` | Save and stay on current image |

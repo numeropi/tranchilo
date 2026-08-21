@@ -778,6 +778,38 @@ class DragManagerBase(object):
         self.render()
         return True
 
+    def nudge_crop_edge(self, edge, frac, record=True):
+        """Move one crop edge by a fraction of image width/height.
+
+        edge: 'left' or 'bottom'
+        frac: signed fraction (e.g. -0.0025 moves left/up)
+        """
+        if self._image is None or self.w <= 0 or self.h <= 0:
+            return False
+        if edge == 'left':
+            delta = int(round(self.w * float(frac)))
+            if delta == 0:
+                delta = 1 if frac > 0 else -1
+            new_left = clamp(self.left + delta, 0, self.right - 1)
+            if new_left == self.left:
+                return False
+            if record:
+                self.push_history()
+            self.set_crop(self.top, new_left, self.right, self.bottom)
+            return True
+        if edge == 'bottom':
+            delta = int(round(self.h * float(frac)))
+            if delta == 0:
+                delta = 1 if frac > 0 else -1
+            new_bottom = clamp(self.bottom + delta, self.top + 1, self.h)
+            if new_bottom == self.bottom:
+                return False
+            if record:
+                self.push_history()
+            self.set_crop(self.top, self.left, self.right, new_bottom)
+            return True
+        return False
+
     def split_create_vertex_at(self, x, y):
         """Insert a vertex on the split polyline nearest to screen (x, y)."""
         points = self._split_screen_points()
