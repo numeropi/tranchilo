@@ -190,19 +190,14 @@
 	  <property name="show_arrow">True</property>
 
 	  <child>
-	    <object class="GtkToolItem" id="toolitem_open">
+	    <object class="GtkMenuToolButton" id="toolbutton_open">
 	      <property name="visible">True</property>
+	      <property name="label" translatable="yes">Open</property>
+	      <property name="use_underline">True</property>
+	      <property name="icon_name">document-open</property>
 	      <property name="visible_horizontal">True</property>
 	      <property name="visible_vertical">True</property>
 	      <property name="is_important">False</property>
-
-	      <child>
-		<object class="GtkComboBoxText" id="combobox_open_mode">
-		  <property name="visible">True</property>
-		  <property name="can_focus">True</property>
-		  <property name="active">0</property>
-		</object>
-	      </child>
 	    </object>
 	    <packing>
 	      <property name="expand">False</property>

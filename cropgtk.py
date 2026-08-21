@@ -600,17 +600,20 @@ class App:
         return self.builder.get_object(name)
 
     def setup_open_control(self):
-        """Toolbar combo to open files or a directory."""
-        combo = self['combobox_open_mode']
-        if combo is None:
+        """Toolbar Open button with dropdown for file / directory."""
+        btn = self['toolbutton_open']
+        if btn is None:
             return
-        if combo.get_model() is None or len(combo.get_model()) == 0:
-            combo.append_text(_("Open File..."))
-            combo.append_text(_("Open Dir..."))
-        combo.set_active(0)
-        self._open_mode = 0
-        self._open_changed_id = combo.connect("changed", self.on_open_mode_changed)
-        combo.connect("notify::popup-shown", self.on_open_popup_shown)
+        menu = gtk.Menu()
+        item_file = gtk.MenuItem.new_with_label(_("Open File..."))
+        item_dir = gtk.MenuItem.new_with_label(_("Open Directory..."))
+        item_file.connect("activate", self.drag.request_open)
+        item_dir.connect("activate", self.drag.request_open_dir)
+        menu.append(item_file)
+        menu.append(item_dir)
+        menu.show_all()
+        btn.set_menu(menu)
+        btn.connect("clicked", self.drag.request_open)
 
     def setup_split_fill_bar(self):
         """Put split fill options to the left of the crop details row."""
@@ -838,29 +841,6 @@ class App:
                     w.set_use_underline(True)
                     return
         item.set_label(text)
-
-    def on_open_popup_shown(self, combo, _pspec):
-        # Clear selection while the menu is open so choosing the same
-        # entry again still emits "changed" and re-opens the dialog.
-        if combo.get_property("popup-shown"):
-            self._open_mode = max(0, combo.get_active())
-            combo.handler_block(self._open_changed_id)
-            combo.set_active(-1)
-            combo.handler_unblock(self._open_changed_id)
-        elif combo.get_active() < 0:
-            combo.handler_block(self._open_changed_id)
-            combo.set_active(self._open_mode)
-            combo.handler_unblock(self._open_changed_id)
-
-    def on_open_mode_changed(self, combo):
-        active = combo.get_active()
-        if active < 0:
-            return
-        self._open_mode = active
-        if active == 1:
-            self.drag.request_open_dir()
-        else:
-            self.drag.request_open()
 
     def choose_files(self):
         if self.filechooser is None:
