@@ -1228,12 +1228,11 @@ class App:
                     select_path = self.file_store.get_path(row)
             sel = self.file_tree.get_selection() if self.file_tree else None
             if sel is not None:
+                sel.unselect_all()
                 if select_path is not None:
                     sel.select_path(select_path)
                     self.file_tree.scroll_to_cell(
                         select_path, None, True, 0.5, 0.0)
-                else:
-                    sel.unselect_all()
         finally:
             self._file_list_updating = False
         self.update_file_list_title()
@@ -1245,7 +1244,7 @@ class App:
         label.set_text(_("Files (%d)") % len(getattr(self, 'names', []) or []))
 
     def sync_file_list_selection(self, current_idx, refresh_from_idx=None):
-        """Move highlight without rebuilding; refresh icon of the left image."""
+        """Select only the current image; clear any multi-selection."""
         if self.file_store is None:
             return
         if refresh_from_idx is not None and refresh_from_idx != current_idx:
@@ -1255,8 +1254,9 @@ class App:
             sel = self.file_tree.get_selection() if self.file_tree else None
             if sel is None:
                 return
+            # Drop Ctrl/Shift multi-select when navigating to another image.
+            sel.unselect_all()
             if current_idx is None or current_idx < 0:
-                sel.unselect_all()
                 return
             it = self._file_list_iter_for_index(current_idx)
             if it is None:
