@@ -277,7 +277,7 @@
 	      <property name="visible">True</property>
 	      <property name="label" translatable="yes">Previous</property>
 	      <property name="use_underline">True</property>
-	      <property name="icon_name">go-previous</property>
+	      <property name="icon_name">go-up</property>
 	      <property name="sensitive">False</property>
 	      <property name="visible_horizontal">True</property>
 	      <property name="visible_vertical">True</property>
@@ -294,7 +294,7 @@
 	      <property name="visible">True</property>
 	      <property name="label" translatable="yes">Next</property>
 	      <property name="use_underline">True</property>
-	      <property name="icon_name">go-next</property>
+	      <property name="icon_name">go-down</property>
 	      <property name="sensitive">False</property>
 	      <property name="visible_horizontal">True</property>
 	      <property name="visible_vertical">True</property>
