@@ -377,6 +377,35 @@ class CropTask(object):
     def add(self, task):
         self.tasks.put(task)
 
+    def _run_write_command(self, command):
+        """Run an external write command; raise OSError on failure."""
+        try:
+            rc = subprocess.call(command)
+        except OSError as detail:
+            raise OSError(
+                _("Failed to run %s: %s") % (command[0], detail))
+        if rc != 0:
+            raise OSError(
+                _("Command failed (exit %d):\n%s")
+                % (rc, " ".join(command)))
+
+    def _ensure_written(self, path):
+        if not os.path.isfile(path):
+            raise OSError(_("Output file was not created: %s") % path)
+        try:
+            size = os.path.getsize(path)
+        except OSError as detail:
+            raise OSError(_("Could not read output %s: %s") % (path, detail))
+        if size <= 0:
+            raise OSError(_("Output file is empty: %s") % path)
+
+    def _report_save_error(self, shortname, detail):
+        msg = _("Could not save %s:\n%s") % (shortname, detail)
+        self.log.log(msg)
+        show_error = getattr(self.log, 'show_error', None)
+        if show_error is not None:
+            show_error(msg, title=_("Save error"))
+
     def runner(self):
         while 1:
             task = self.tasks.get()
@@ -389,58 +418,67 @@ class CropTask(object):
             shortname = os.path.basename(target)
             self.log.progress(_("Cropping to %s") % shortname)
 
-            t, l, r, b = task.corners
-            cropspec = get_cropspec(image, task.corners, rotation_int)
+            try:
+                t, l, r, b = task.corners
+                cropspec = get_cropspec(image, task.corners, rotation_int)
 
-            if rotation_int == 3:
-                rotation = "180"
-            elif rotation_int == 6:
-                rotation = "90"
-            elif rotation_int == 8:
-                rotation = "270"
-            else:
-                rotation = "none"
+                if rotation_int == 3:
+                    rotation = "180"
+                elif rotation_int == 6:
+                    rotation = "90"
+                elif rotation_int == 8:
+                    rotation = "270"
+                else:
+                    rotation = "none"
 
-            # Copy file if no cropping or rotation.
-            if (r + b - l - t) == (image.width + image.height) and rotation == "none":
-                command = ["nice", "cp", image_name, target]
-                if platform.system() == 'Windows': command = ["copy", image_name, target]
-            # JPEG crop uses jpegtran
-            elif image.format == "JPEG" or image.format == "MPO":
-                command = ["nice", "jpegtran"]
-                if platform.system() == 'Windows': command = ["jpegtran"]
-                if rotation != "none":
-                    command += ["-rotate", rotation]
-                command += [
-                    "-copy", "all",
-                    "-crop", cropspec,
-                    "-outfile", target,
-                    image_name,
-                ]
-            # All other images use ImageMagick convert.
-            else:
-                command = ["nice", "convert"]
-                if platform.system() == 'Windows': command = ["magick"]
-                if rotation != "none":
-                    command += ["-rotate", rotation]
-                command += [
-                    image_name, "-crop", cropspec, '+repage',
-                ] + imagemagick_compress_args(image, self.compress_mode) + [target]
+                # Copy file if no cropping or rotation.
+                if (r + b - l - t) == (image.width + image.height) and rotation == "none":
+                    command = ["nice", "cp", image_name, target]
+                    if platform.system() == 'Windows':
+                        command = ["copy", image_name, target]
+                # JPEG crop uses jpegtran
+                elif image.format == "JPEG" or image.format == "MPO":
+                    command = ["nice", "jpegtran"]
+                    if platform.system() == 'Windows':
+                        command = ["jpegtran"]
+                    if rotation != "none":
+                        command += ["-rotate", rotation]
+                    command += [
+                        "-copy", "all",
+                        "-crop", cropspec,
+                        "-outfile", target,
+                        image_name,
+                    ]
+                # All other images use ImageMagick convert.
+                else:
+                    command = ["nice", "convert"]
+                    if platform.system() == 'Windows':
+                        command = ["magick"]
+                    if rotation != "none":
+                        command += ["-rotate", rotation]
+                    command += [
+                        image_name, "-crop", cropspec, '+repage',
+                    ] + imagemagick_compress_args(
+                        image, self.compress_mode) + [target]
 
-            print(" ".join(command))
-            subprocess.call(command)
-            subprocess.call(
-                ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", target],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if task.split:
-                self.split_cropped(
-                    target, image, task.split_points,
-                    split_fill=task.split_fill,
-                    split_fill_color=task.split_fill_color)
-            else:
-                self.log.log(_("Cropped to %s") % shortname)
+                print(" ".join(command))
+                self._run_write_command(command)
+                self._ensure_written(target)
+                subprocess.call(
+                    ["exiftool", "-overwrite_original", "-Orientation=1",
+                     "-ifd1:all=", "-n", target],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if task.split:
+                    self.split_cropped(
+                        target, image, task.split_points,
+                        split_fill=task.split_fill,
+                        split_fill_color=task.split_fill_color)
+                else:
+                    self.log.log(_("Cropped to %s") % shortname)
+            except (OSError, IOError, ValueError) as detail:
+                self._report_save_error(shortname, detail)
 
     def _split_polygon_side(self, cropped, polygon, fill_rgb, empty=False):
         """Return one side of a split as a rectangular image.
@@ -479,7 +517,11 @@ class CropTask(object):
                 image = image.convert('RGB')
         elif ext == '.png':
             kwargs['optimize'] = True
-        image.save(path, **kwargs)
+        try:
+            image.save(path, **kwargs)
+        except (OSError, IOError) as detail:
+            raise OSError(_("Could not write %s: %s") % (path, detail))
+        self._ensure_written(path)
         subprocess.call(
             ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", path],
             stdout=subprocess.DEVNULL,
@@ -501,8 +543,8 @@ class CropTask(object):
         try:
             cropped = Image.open(target)
         except IOError as detail:
-            self.log.log(_("Split failed: could not open %s: %s") % (target, detail))
-            return
+            raise OSError(
+                _("Split failed: could not open %s: %s") % (target, detail))
 
         if not split_points:
             split_points = DEFAULT_SPLIT_POINTS
@@ -532,8 +574,7 @@ class CropTask(object):
             if round_x > 1:
                 mid = (mid // round_x) * round_x
             if mid <= 0 or mid >= width:
-                self.log.log(_("Split failed: crop region is too narrow"))
-                return
+                raise OSError(_("Split failed: crop region is too narrow"))
 
             for path, cropspec in (
                 (target_a, ("%dfx%df+0+0" if is_jpeg else "%dx%d+0+0") % (mid, height)),
@@ -557,7 +598,8 @@ class CropTask(object):
                         target, "-crop", cropspec, '+repage',
                     ] + imagemagick_compress_args(cropped, self.compress_mode) + [path]
                 print(" ".join(command))
-                subprocess.call(command)
+                self._run_write_command(command)
+                self._ensure_written(path)
                 subprocess.call(
                     ["exiftool", "-overwrite_original", "-Orientation=1", "-ifd1:all=", "-n", path],
                     stdout=subprocess.DEVNULL,
@@ -574,8 +616,7 @@ class CropTask(object):
                 cropped, pts + [(width - 1, y1), (width - 1, 0)],
                 fill_rgb, empty=not split_fill)
             if left is None or right is None:
-                self.log.log(_("Split failed: empty region after diagonal cut"))
-                return
+                raise OSError(_("Split failed: empty region after diagonal cut"))
             # Tight bounding boxes: A only to the rightmost vertex, B from
             # the leftmost vertex (fill does not use the full crop width).
             left = left.crop((0, 0, max_x + 1, height))

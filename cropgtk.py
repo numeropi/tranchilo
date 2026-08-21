@@ -1777,6 +1777,27 @@ class App:
             s.push(0, msg)
     progress = log
 
+    def show_error(self, message, title=None):
+        """Show an error dialog on the GTK main thread (safe from workers)."""
+        if title is None:
+            title = _("Save error")
+
+        def _show():
+            dialog = gtk.MessageDialog(
+                transient_for=self['window1'],
+                modal=True,
+                destroy_with_parent=True,
+                message_type=gtk.MessageType.ERROR,
+                buttons=gtk.ButtonsType.OK,
+                text=title,
+            )
+            dialog.format_secondary_text(str(message))
+            dialog.run()
+            dialog.destroy()
+            return False
+
+        GLib.idle_add(_show)
+
     def set_busy(self, is_busy=True):
         self.drag.busy = is_busy
         i = self['image1']
