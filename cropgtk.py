@@ -111,8 +111,8 @@ class DragManager(DragManagerBase):
         if split_btn is not None:
             split_btn.connect('toggled', self.on_split_toggled)
             self.split_mode = split_btn.get_active()
-        g['toolbutton3'].connect('clicked', self.ccw)
-        g['toolbutton4'].connect('clicked', self.cw)
+        g['toolbutton3'].connect('clicked', lambda *a: g.rotate_selected('ccw'))
+        g['toolbutton4'].connect('clicked', lambda *a: g.rotate_selected('cw'))
         zoom_in_btn = g['toolbutton_zoom_in']
         if zoom_in_btn is not None:
             zoom_in_btn.connect('clicked', lambda *a: self.zoom("in"))
@@ -366,6 +366,7 @@ class DragManager(DragManagerBase):
         self.loop.quit()
 
     def request_jump(self, index):
+        """Switch to file at index; same index forces a reload from disk."""
         self.g.pending_jump = index
         self.result = 7
         loop = getattr(self, 'loop', None)
@@ -512,8 +513,8 @@ class DragManager(DragManagerBase):
                     self.escape()
             elif e.string == 'q': self.close()
             elif e.string == 's': self.save_and_stay()
-            elif e.string in ',<': self.rotate_ccw(record=True)
-            elif e.string in '.>': self.rotate_cw(record=True)
+            elif e.string in ',<': self.g.rotate_selected('ccw')
+            elif e.string in '.>': self.g.rotate_selected('cw')
             elif e.string in 'h':
                 self.push_history()
                 self.set_crop(self.top, max(0, self.left - self.round_x), self.right, self.bottom)
@@ -574,6 +575,7 @@ class DragManager(DragManagerBase):
             return
 
         details = g['table1']
+        details_row = getattr(g, 'details_row', None)
 
         if self.image is None:
             pixbuf = GdkPixbuf.Pixbuf.new_from_data('\0\0\0',
@@ -581,6 +583,8 @@ class DragManager(DragManagerBase):
             i.set_from_pixbuf(pixbuf)
             if details is not None:
                 details.hide()
+            if details_row is not None:
+                details_row.hide()
             if hasattr(g, 'update_split_fill_bar'):
                 g.update_split_fill_bar()
 
@@ -608,6 +612,8 @@ class DragManager(DragManagerBase):
             g['pos_ratio'].set_text(self.describe_ratio())
             if details is not None:
                 details.show()
+            if details_row is not None:
+                details_row.show()
             if hasattr(g, 'update_split_fill_bar'):
                 g.update_split_fill_bar()
 
@@ -653,6 +659,7 @@ class App:
         self.setup_split_fill_bar()
         self.setup_file_list()
         self.setup_toolbar_tooltips()
+        self.setup_toolbar_visibility()
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
@@ -721,9 +728,10 @@ class App:
             btn.set_tooltip_text(_("Crop (Ctrl+C / Enter)"))
 
     def setup_split_fill_bar(self):
-        """Put split fill options to the left of the crop details row."""
+        """Put crop details (+ split fill) just above the status bar."""
         table = self['table1']
         vbox = self['vbox1']
+        status = self['statusbar1']
         if table is None or vbox is None:
             self.split_fill_bar = None
             return
@@ -762,19 +770,44 @@ class App:
         details_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=16)
         details_row.set_margin_start(4)
         details_row.set_margin_end(4)
-        try:
-            table_idx = list(vbox.get_children()).index(table)
-        except ValueError:
-            table_idx = -1
         vbox.remove(table)
         details_row.pack_start(self.split_fill_bar, False, False, 0)
         details_row.pack_start(table, True, True, 0)
         vbox.pack_start(details_row, False, True, 4)
-        if table_idx >= 0:
-            vbox.reorder_child(details_row, table_idx)
+        # Sit directly above the status bar.
+        if status is not None:
+            try:
+                sb_idx = list(vbox.get_children()).index(status)
+                vbox.reorder_child(details_row, sb_idx)
+            except ValueError:
+                pass
         details_row.show()
-        # table1 visibility is still controlled by do_render.
+        # table1 / details_row visibility is controlled by do_render.
         self.details_row = details_row
+
+    def setup_toolbar_visibility(self):
+        """View → Show toolbar checkbox; persist preference."""
+        item = self['menuitem_show_toolbar']
+        show = bool(self.settings.get("show_toolbar", True))
+        if item is not None:
+            item.set_active(show)
+            item.connect('toggled', self.on_show_toolbar_toggled)
+        self._apply_toolbar_visibility(show)
+
+    def on_show_toolbar_toggled(self, item):
+        show = bool(item.get_active())
+        self.settings["show_toolbar"] = show
+        save_settings(self.settings)
+        self._apply_toolbar_visibility(show)
+
+    def _apply_toolbar_visibility(self, show):
+        toolbar = self['toolbar1']
+        if toolbar is None:
+            return
+        if show:
+            toolbar.show()
+        else:
+            toolbar.hide()
 
     def setup_file_list(self):
         """Right-hand list of opened files with crop/split status icons."""
@@ -812,7 +845,8 @@ class App:
         tree.append_column(col_icon)
         tree.append_column(col_name)
         sel = tree.get_selection()
-        sel.set_mode(gtk.SelectionMode.SINGLE)
+        sel.set_mode(gtk.SelectionMode.MULTIPLE)
+        tree.set_rubber_banding(True)
         sel.connect('changed', self.on_file_list_selection_changed)
         tree.connect('button-press-event', self.on_file_list_button_press)
 
@@ -1081,11 +1115,96 @@ class App:
     def on_file_list_selection_changed(self, selection):
         if self._file_list_updating:
             return
-        model, it = selection.get_selected()
+        model, paths = selection.get_selected_rows()
+        if not paths:
+            return
+        # Jump only for a single selection (plain click). Ctrl/Shift multi-select
+        # must not change the current image.
+        if len(paths) != 1:
+            return
+        it = model.get_iter(paths[0])
         if it is None:
             return
         idx = model[it][2]
         self._jump_to_file_index(idx)
+
+    def get_file_list_selected_indices(self):
+        """Return sorted file indices currently selected in the Files list."""
+        if self.file_tree is None or self.file_store is None:
+            return []
+        sel = self.file_tree.get_selection()
+        if sel is None:
+            return []
+        _model, paths = sel.get_selected_rows()
+        indices = []
+        for path in paths:
+            it = self.file_store.get_iter(path)
+            if it is None:
+                continue
+            idx = self.file_store[it][2]
+            if 0 <= idx < len(self.names):
+                indices.append(idx)
+        return sorted(set(indices))
+
+    def rotate_selected(self, direction):
+        """Rotate current image, or batch-rotate multi-selected Files entries."""
+        if direction not in ('ccw', 'cw'):
+            return
+        indices = self.get_file_list_selected_indices()
+        current = getattr(self, 'current_idx', -1)
+
+        # No multi-selection: keep the existing in-memory rotate for the
+        # image being edited.
+        if len(indices) <= 1:
+            if self.drag.image is None:
+                return
+            if direction == 'ccw':
+                self.drag.rotate_ccw(record=True)
+            else:
+                self.drag.rotate_cw(record=True)
+            return
+
+        n = len(indices)
+        if direction == 'ccw':
+            title = _("Rotate left?")
+            primary = _("Rotate %d selected images 90° to the left?") % n
+        else:
+            title = _("Rotate right?")
+            primary = _("Rotate %d selected images 90° to the right?") % n
+        dialog = gtk.MessageDialog(
+            transient_for=self['window1'],
+            modal=True,
+            destroy_with_parent=True,
+            message_type=gtk.MessageType.QUESTION,
+            buttons=gtk.ButtonsType.YES_NO,
+            text=title,
+        )
+        dialog.format_secondary_text(
+            primary + "\n\n"
+            + _("This permanently modifies the image files on disk."))
+        dialog.set_default_response(gtk.ResponseType.NO)
+        response = dialog.run()
+        dialog.destroy()
+        if response != gtk.ResponseType.YES:
+            return
+
+        errors = []
+        for idx in indices:
+            path = self.names[idx]
+            err = rotate_image_file(path, direction)
+            if err:
+                errors.append("%s: %s" % (os.path.basename(path), err))
+
+        if errors:
+            self.show_error(
+                _("Some rotations failed:\n%s") % "\n".join(errors[:12]),
+                title=_("Rotate error"))
+        else:
+            self.log(_("Rotated %d images") % n)
+
+        # Reload the image being edited if it was among the rotated files.
+        if current in indices:
+            self.drag.request_jump(current)
 
     def _jump_to_file_index(self, idx):
         if idx < 0 or idx >= len(self.names):
@@ -1101,6 +1220,15 @@ class App:
         if hit is None:
             return False
         path = hit[0]
+        sel = tree.get_selection()
+        # Right-click on an unselected row: select only that row first.
+        if sel is not None and not sel.path_is_selected(path):
+            self._file_list_updating = True
+            try:
+                sel.unselect_all()
+                sel.select_path(path)
+            finally:
+                self._file_list_updating = False
         it = self.file_store.get_iter(path)
         if it is None:
             return False
@@ -1406,8 +1534,8 @@ class App:
             ('menuitem_reset_crop',
              lambda *a: self._on_reset_crop_area()),
             ('menuitem_crop', self.drag.done),
-            ('menuitem_rotate_left', self.drag.ccw),
-            ('menuitem_rotate_right', self.drag.cw),
+            ('menuitem_rotate_left', lambda *a: self.rotate_selected('ccw')),
+            ('menuitem_rotate_right', lambda *a: self.rotate_selected('cw')),
             ('menuitem_preferences', self.show_settings),
             ('menuitem_zoom_in', lambda *a: self.drag.zoom("in")),
             ('menuitem_zoom_out', lambda *a: self.drag.zoom("out")),

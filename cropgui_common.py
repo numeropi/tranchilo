@@ -137,6 +137,7 @@ DEFAULT_SETTINGS = {
     "split_fill_color": "#ffffff",
     "split_fill_missing": True,
     "ask_resume_last": True,
+    "show_toolbar": True,
     "recents": [],
 }
 
@@ -202,6 +203,10 @@ def load_settings():
                 settings["ask_resume_last"] = cp.getboolean(
                     "cropgui", "ask_resume_last",
                     fallback=settings["ask_resume_last"])
+            if cp.has_option("cropgui", "show_toolbar"):
+                settings["show_toolbar"] = cp.getboolean(
+                    "cropgui", "show_toolbar",
+                    fallback=settings["show_toolbar"])
         if cp.has_section("recents"):
             items = []
             for i in range(1, RECENT_MAX + 1):
@@ -230,6 +235,8 @@ def save_settings(settings):
             "split_fill_missing", True) else "false",
         "ask_resume_last": "true" if settings.get(
             "ask_resume_last", True) else "false",
+        "show_toolbar": "true" if settings.get(
+            "show_toolbar", True) else "false",
     }
     cp["recents"] = {}
     for i, path in enumerate(settings.get("recents") or [], start=1):
@@ -1630,6 +1637,74 @@ def image_round(i):
         return x * 8, y * 8
     else:
         return 1, 1
+
+
+def rotate_image_file(path, direction):
+    """Permanently rotate an image file 90° on disk.
+
+    direction: 'ccw' (counter-clockwise) or 'cw' (clockwise).
+    Returns None on success, or an error message string.
+    """
+    path = os.path.abspath(path)
+    if direction not in ('ccw', 'cw'):
+        return _("Invalid rotation direction")
+    try:
+        img = Image.open(path)
+        fmt = (img.format or "").upper()
+    except (OSError, IOError) as detail:
+        return str(detail)
+
+    # jpegtran: 90 = CW, 270 = CCW. PIL ROTATE_90 = CCW, ROTATE_270 = CW.
+    if direction == 'ccw':
+        jpeg_degrees = "270"
+        pil_op = Image.ROTATE_90
+    else:
+        jpeg_degrees = "90"
+        pil_op = Image.ROTATE_270
+
+    tmp = path + ".cropgui-rotatetmp"
+    try:
+        if fmt in ("JPEG", "MPO"):
+            command = ["jpegtran", "-rotate", jpeg_degrees, "-copy", "all",
+                       "-outfile", tmp, path]
+            if platform.system() != "Windows":
+                command = ["nice"] + command
+            try:
+                rc = subprocess.call(command)
+            except OSError as detail:
+                return _("Failed to run jpegtran: %s") % detail
+            if rc != 0 or not os.path.isfile(tmp):
+                return _("jpegtran failed while rotating %s") % os.path.basename(path)
+            os.replace(tmp, path)
+            subprocess.call(
+                ["exiftool", "-overwrite_original", "-Orientation=1", "-n", path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            rotated = img.transpose(pil_op)
+            save_kw = {}
+            if fmt in ("PNG",):
+                save_kw["optimize"] = True
+            elif fmt in ("TIFF", "TIF"):
+                pass
+            try:
+                if fmt:
+                    rotated.save(tmp, format=fmt, **save_kw)
+                else:
+                    rotated.save(tmp, **save_kw)
+            except (OSError, IOError, ValueError) as detail:
+                return str(detail)
+            os.replace(tmp, path)
+    except (OSError, IOError) as detail:
+        return str(detail)
+    finally:
+        try:
+            if os.path.isfile(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+    return None
 
 
 _desktop_name = None

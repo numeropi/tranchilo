@@ -171,6 +171,19 @@
 		      <property name="use_underline">True</property>
 		    </object>
 		  </child>
+		  <child>
+		    <object class="GtkSeparatorMenuItem" id="separatormenuitem_view">
+		      <property name="visible">True</property>
+		    </object>
+		  </child>
+		  <child>
+		    <object class="GtkCheckMenuItem" id="menuitem_show_toolbar">
+		      <property name="visible">True</property>
+		      <property name="label" translatable="yes">Show toolbar</property>
+		      <property name="use_underline">True</property>
+		      <property name="active">True</property>
+		    </object>
+		  </child>
 		</object>
 	      </child>
 	    </object>
