@@ -19,6 +19,7 @@ from PIL import Image
 from PIL import ImageFilter
 from PIL import ImageDraw
 import platform
+import shutil
 import subprocess
 import threading
 import queue
@@ -299,6 +300,70 @@ def split_output_names(target):
     return root + "-A" + ext, root + "-B" + ext
 
 
+def format_byte_size(n):
+    """Human-readable byte size for error messages."""
+    n = max(int(n), 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            if unit == "B":
+                return "%d %s" % (n, unit)
+            return "%.1f %s" % (n, unit)
+        n /= 1024.0
+
+
+def disk_free_bytes(path):
+    """Free bytes on the filesystem that will hold path."""
+    directory = path if os.path.isdir(path) else (os.path.dirname(path) or ".")
+    directory = directory or "."
+    # Ensure the directory exists so disk_usage can resolve it.
+    if not os.path.isdir(directory):
+        directory = os.path.dirname(directory) or "."
+    return shutil.disk_usage(directory).free
+
+
+def estimate_save_bytes(image_name, image, target, do_split=False):
+    """Conservative estimate of free space needed before writing outputs."""
+    try:
+        src_size = os.path.getsize(image_name)
+    except OSError:
+        w = max(getattr(image, "width", 0) or 0, 1)
+        h = max(getattr(image, "height", 0) or 0, 1)
+        bands = len(getattr(image, "mode", "RGB") or "RGB")
+        src_size = w * h * max(bands, 1)
+
+    # jpegtran/convert output is usually <= source; keep headroom for
+    # temp files, exiftool rewrite, and filesystem block rounding.
+    headroom = max(1024 * 1024, src_size // 10)
+    if do_split:
+        # Combined crop + A + B can coexist briefly before the combined
+        # file is removed.
+        needed = src_size * 3 + headroom
+    else:
+        needed = src_size + headroom
+
+    try:
+        if os.path.isfile(target):
+            needed = max(needed - os.path.getsize(target), headroom)
+    except OSError:
+        pass
+    return needed
+
+
+def require_disk_space(target, needed):
+    """Raise OSError if the destination filesystem has too little free space."""
+    try:
+        free = disk_free_bytes(target)
+    except OSError as detail:
+        raise OSError(_("Could not check free disk space: %s") % detail)
+    if free < needed:
+        raise OSError(
+            _("Not enough free disk space to save.\n"
+              "Need about %s free, but only %s is available.\n"
+              "Free some space and try again (nothing was written).")
+            % (format_byte_size(needed), format_byte_size(free)))
+    return free
+
+
 def crop_output_paths(image_name, crop_subdir=False):
     """Return (crop_path, split_a, split_b) for the default save location."""
     image_name = os.path.abspath(image_name)
@@ -325,6 +390,27 @@ def crop_output_status(image_name, crop_subdir=False):
     if os.path.isfile(target):
         return "crop"
     return None
+
+
+def existing_crop_outputs(image_name, crop_subdir=False):
+    """Return existing crop/split output paths for image_name (A/B first)."""
+    target, target_a, target_b = crop_output_paths(image_name, crop_subdir)
+    found = []
+    for path in (target_a, target_b):
+        if os.path.isfile(path):
+            found.append(path)
+        else:
+            # Diagonal split may have written PNG when transparency was needed.
+            root, ext = os.path.splitext(path)
+            if ext.lower() in (".jpg", ".jpeg"):
+                png = root + ".png"
+                if os.path.isfile(png):
+                    found.append(png)
+    if found:
+        return found
+    if os.path.isfile(target):
+        return [target]
+    return []
 
 
 def crop_output_mtime(image_name, crop_subdir=False):
@@ -398,6 +484,31 @@ class CropTask(object):
             raise OSError(_("Could not read output %s: %s") % (path, detail))
         if size <= 0:
             raise OSError(_("Output file is empty: %s") % path)
+        # Catch truncated JPEG/PNG left behind when the disk fills mid-write.
+        try:
+            with Image.open(path) as im:
+                im.verify()
+        except Exception as detail:
+            raise OSError(
+                _("Output file is incomplete or corrupt (%s): %s")
+                % (path, detail))
+
+    def _cleanup_failed_outputs(self, target, do_split=False):
+        """Remove partial outputs so a failed save does not leave a bad file."""
+        paths = [target]
+        if do_split:
+            a, b = split_output_names(target)
+            paths.extend((a, b))
+            for p in (a, b, target):
+                root, ext = os.path.splitext(p)
+                if ext.lower() in (".jpg", ".jpeg"):
+                    paths.append(root + ".png")
+        for path in paths:
+            try:
+                if os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                pass
 
     def _report_save_error(self, shortname, detail):
         msg = _("Could not save %s:\n%s") % (shortname, detail)
@@ -417,8 +528,13 @@ class CropTask(object):
             target = task.target
             shortname = os.path.basename(target)
             self.log.progress(_("Cropping to %s") % shortname)
+            started_write = False
 
             try:
+                needed = estimate_save_bytes(
+                    image_name, image, target, do_split=bool(task.split))
+                require_disk_space(target, needed)
+
                 t, l, r, b = task.corners
                 cropspec = get_cropspec(image, task.corners, rotation_int)
 
@@ -462,6 +578,7 @@ class CropTask(object):
                         image, self.compress_mode) + [target]
 
                 print(" ".join(command))
+                started_write = True
                 self._run_write_command(command)
                 self._ensure_written(target)
                 subprocess.call(
@@ -478,6 +595,8 @@ class CropTask(object):
                 else:
                     self.log.log(_("Cropped to %s") % shortname)
             except (OSError, IOError, ValueError) as detail:
+                if started_write:
+                    self._cleanup_failed_outputs(target, do_split=bool(task.split))
                 self._report_save_error(shortname, detail)
 
     def _split_polygon_side(self, cropped, polygon, fill_rgb, empty=False):

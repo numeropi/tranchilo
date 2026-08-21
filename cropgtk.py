@@ -1096,6 +1096,16 @@ class App:
         if idx < 0 or idx >= len(self.names):
             return
         menu = gtk.Menu()
+        outputs = existing_crop_outputs(
+            self.names[idx], bool(self.crop_subdir))
+        if outputs:
+            label = (_("Show cropped images") if len(outputs) > 1
+                     else _("Show cropped image"))
+            item_show = gtk.MenuItem.new_with_label(label)
+            item_show.connect(
+                'activate', lambda *_a, i=idx: self.show_cropped_image(i))
+            menu.append(item_show)
+            menu.append(gtk.SeparatorMenuItem())
         item_reveal = gtk.MenuItem.new_with_label(_("See in file-explorer"))
         item_delete = gtk.MenuItem.new_with_label(_("Delete image from disk"))
         item_reveal.connect(
@@ -1106,6 +1116,26 @@ class App:
         menu.append(item_delete)
         menu.show_all()
         menu.popup_at_pointer(event)
+
+    def show_cropped_image(self, idx):
+        """Open existing crop/split output(s) with the default viewer."""
+        if idx < 0 or idx >= len(self.names):
+            return
+        outputs = existing_crop_outputs(
+            self.names[idx], bool(self.crop_subdir))
+        if not outputs:
+            self.log(_("No cropped image found for %s")
+                     % os.path.basename(self.names[idx]))
+            return
+        for path in outputs:
+            uri = Gio.File.new_for_path(os.path.abspath(path)).get_uri()
+            try:
+                gtk.show_uri_on_window(
+                    self['window1'], uri, gdk.CURRENT_TIME)
+            except Exception as detail:
+                self.log(_("Could not open %s: %s")
+                         % (os.path.basename(path), detail))
+                return
 
     def reveal_file_in_explorer(self, idx):
         if idx < 0 or idx >= len(self.names):
@@ -1977,6 +2007,16 @@ class App:
                 fill_choice = self.resolve_split_fill(
                     do_split, split_points, corners)
                 split_fill, split_fill_color = fill_choice
+                try:
+                    needed = estimate_save_bytes(
+                        image_name, image, target, do_split=do_split)
+                    require_disk_space(target, needed)
+                except (OSError, IOError) as detail:
+                    self.show_error(
+                        _("Could not save %s:\n%s")
+                        % (os.path.basename(target), detail),
+                        title=_("Save error"))
+                    continue
                 task.add(CropRequest(
                     image=image,
                     image_name=image_name,
