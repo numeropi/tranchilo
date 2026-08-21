@@ -785,14 +785,14 @@ class App:
 
         self.file_store = gtk.ListStore(str, str, int)  # icon, name, index
         tree = gtk.TreeView(model=self.file_store)
-        tree.set_headers_visible(True)
+        tree.set_headers_visible(False)
         tree.set_activate_on_single_click(True)
 
         icon_r = gtk.CellRendererPixbuf()
         name_r = gtk.CellRendererText()
         name_r.set_property('ellipsize', Pango.EllipsizeMode.END)
 
-        col_icon = gtk.TreeViewColumn(_(""))
+        col_icon = gtk.TreeViewColumn()
         col_icon.pack_start(icon_r, False)
         col_icon.set_sizing(gtk.TreeViewColumnSizing.FIXED)
         col_icon.set_fixed_width(28)
@@ -801,7 +801,7 @@ class App:
             lambda col, cell, model, it, *a: cell.set_property(
                 'icon-name', model[it][0] or None))
 
-        col_name = gtk.TreeViewColumn(_("Files"))
+        col_name = gtk.TreeViewColumn()
         col_name.pack_start(name_r, True)
         col_name.add_attribute(name_r, 'text', 1)
         col_name.set_expand(True)
@@ -813,11 +813,36 @@ class App:
         sel.connect('changed', self.on_file_list_selection_changed)
         tree.connect('button-press-event', self.on_file_list_button_press)
 
+        self.file_list_title = gtk.Label(label=_("Files (0)"))
+        self.file_list_title.set_xalign(0.0)
+        self.file_list_title.set_hexpand(True)
+
+        refresh_img = gtk.Image.new_from_icon_name(
+            'view-refresh', gtk.IconSize.BUTTON)
+        refresh_btn = gtk.Button()
+        refresh_btn.set_image(refresh_img)
+        refresh_btn.set_relief(gtk.ReliefStyle.NONE)
+        refresh_btn.set_tooltip_text(_("Refresh crop/split status icons"))
+        refresh_btn.connect(
+            'clicked', lambda *_a: self.refresh_file_list_status())
+
+        header = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=4)
+        header.set_margin_start(4)
+        header.set_margin_end(2)
+        header.set_margin_top(2)
+        header.set_margin_bottom(2)
+        header.pack_start(self.file_list_title, True, True, 0)
+        header.pack_end(refresh_btn, False, False, 0)
+
         file_scroll = gtk.ScrolledWindow()
         file_scroll.set_policy(gtk.PolicyType.AUTOMATIC, gtk.PolicyType.AUTOMATIC)
         file_scroll.set_shadow_type(gtk.ShadowType.IN)
         file_scroll.set_size_request(220, -1)
         file_scroll.add(tree)
+
+        side = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)
+        side.pack_start(header, False, False, 0)
+        side.pack_start(file_scroll, True, True, 0)
 
         paned = gtk.Paned(orientation=gtk.Orientation.HORIZONTAL)
         try:
@@ -826,7 +851,7 @@ class App:
             scroll_idx = -1
         vbox.remove(scroll)
         paned.pack1(scroll, True, True)
-        paned.pack2(file_scroll, False, True)
+        paned.pack2(side, False, True)
         vbox.pack_start(paned, True, True, 0)
         if scroll_idx >= 0:
             vbox.reorder_child(paned, scroll_idx)
@@ -838,6 +863,7 @@ class App:
         self.file_tree.set_has_tooltip(True)
         self.file_tree.connect('query-tooltip', self.on_file_list_query_tooltip)
         self._file_tooltip_connected = True
+        self.update_file_list_title()
 
     def _status_icon_name(self, status):
         if status == "split":
@@ -916,6 +942,13 @@ class App:
                     sel.unselect_all()
         finally:
             self._file_list_updating = False
+        self.update_file_list_title()
+
+    def update_file_list_title(self):
+        label = getattr(self, 'file_list_title', None)
+        if label is None:
+            return
+        label.set_text(_("Files (%d)") % len(getattr(self, 'names', []) or []))
 
     def sync_file_list_selection(self, current_idx, refresh_from_idx=None):
         """Move highlight without rebuilding; refresh icon of the left image."""
@@ -1430,9 +1463,9 @@ class App:
         base = os.path.basename(image_name)
         if total > 1:
             self['window1'].set_title(
-                _("%s (%d/%d) - CropGTK") % (base, index + 1, total))
+                _("CropGTK - %s (%d/%d)") % (base, index + 1, total))
         else:
-            self['window1'].set_title(_("%s - CropGTK") % base)
+            self['window1'].set_title(_("CropGTK - %s") % base)
 
     def update_nav_buttons(self, index, total):
         prev_btn = self['toolbutton_prev']

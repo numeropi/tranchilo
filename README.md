@@ -90,7 +90,7 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `Ctrl` + mouse wheel | Zoom in / out |
 
 When more than one image is loaded, the window title shows
-`filename (current/total) - CropGTK`.
+`CropGTK - filename (current/total)`.
 
 ## Prerequisites
 
