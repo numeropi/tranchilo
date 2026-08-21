@@ -29,6 +29,14 @@ fill missing areas so each half stays rectangular:
 
 <img src="screenshots/after_split.png" alt="Split output A and B" width="60%">
 
+The **Files** list on the right keeps track of large scan folders (hundreds or
+thousands of pages). Click a filename to jump to that image. Status icons show
+whether a crop (`*-crop` or a file under `crop/`) or a split (`*-A` / `*-B`)
+already exists, so you can see at a glance which pages are done and which were
+forgotten:
+
+<img src="screenshots/file_list.png" alt="Files list with crop status icons" width="60%">
+
 ## Usage
 
 To run cropgui, either list files on the commandline or select them from a file
