@@ -25,6 +25,7 @@ from gi.repository import Gtk as gtk
 from gi.repository import GLib
 from gi.repository import Gdk as gdk
 from gi.repository import GdkPixbuf as GdkPixbuf
+from gi.repository import Gio
 from gi.repository import Pango
 import filechooser
 
@@ -810,6 +811,7 @@ class App:
         sel = tree.get_selection()
         sel.set_mode(gtk.SelectionMode.SINGLE)
         sel.connect('changed', self.on_file_list_selection_changed)
+        tree.connect('button-press-event', self.on_file_list_button_press)
 
         file_scroll = gtk.ScrolledWindow()
         file_scroll.set_policy(gtk.PolicyType.AUTOMATIC, gtk.PolicyType.AUTOMATIC)
@@ -998,6 +1000,120 @@ class App:
         if idx == getattr(self, 'current_idx', -1):
             return
         self.drag.request_jump(idx)
+
+    def on_file_list_button_press(self, tree, event):
+        if event.type != gdk.EventType.BUTTON_PRESS or event.button != 3:
+            return False
+        hit = tree.get_path_at_pos(int(event.x), int(event.y))
+        if hit is None:
+            return False
+        path = hit[0]
+        it = self.file_store.get_iter(path)
+        if it is None:
+            return False
+        idx = self.file_store[it][2]
+        self.show_file_list_context_menu(event, idx)
+        return True
+
+    def show_file_list_context_menu(self, event, idx):
+        if idx < 0 or idx >= len(self.names):
+            return
+        menu = gtk.Menu()
+        item_reveal = gtk.MenuItem.new_with_label(_("See in file-explorer"))
+        item_delete = gtk.MenuItem.new_with_label(_("Delete image from disk"))
+        item_reveal.connect(
+            'activate', lambda *_a, i=idx: self.reveal_file_in_explorer(i))
+        item_delete.connect(
+            'activate', lambda *_a, i=idx: self.delete_file_from_disk(i))
+        menu.append(item_reveal)
+        menu.append(item_delete)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+
+    def reveal_file_in_explorer(self, idx):
+        if idx < 0 or idx >= len(self.names):
+            return
+        path = os.path.abspath(self.names[idx])
+        if not os.path.exists(path):
+            self.log(_("Not found: %s") % path)
+            return
+        uri = Gio.File.new_for_path(path).get_uri()
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            proxy = Gio.DBusProxy.new_sync(
+                bus, Gio.DBusProxyFlags.NONE, None,
+                'org.freedesktop.FileManager1',
+                '/org/freedesktop/FileManager1',
+                'org.freedesktop.FileManager1', None)
+            proxy.call_sync(
+                'ShowItems', GLib.Variant('(ass)', ([uri], '')),
+                Gio.DBusCallFlags.NONE, -1, None)
+            return
+        except Exception:
+            pass
+        folder = os.path.dirname(path)
+        try:
+            folder_uri = Gio.File.new_for_path(folder).get_uri()
+            gtk.show_uri_on_window(
+                self['window1'], folder_uri, gdk.CURRENT_TIME)
+        except Exception as detail:
+            self.log(_("Could not open file explorer: %s") % detail)
+
+    def delete_file_from_disk(self, idx):
+        if idx < 0 or idx >= len(self.names):
+            return
+        path = self.names[idx]
+        base = os.path.basename(path)
+        dialog = gtk.MessageDialog(
+            transient_for=self['window1'],
+            modal=True,
+            destroy_with_parent=True,
+            message_type=gtk.MessageType.WARNING,
+            buttons=gtk.ButtonsType.YES_NO,
+            text=_("Delete image from disk?"),
+        )
+        dialog.format_secondary_text(
+            _("Permanently delete:\n%s\n\nThis cannot be undone.") % path)
+        dialog.set_default_response(gtk.ResponseType.NO)
+        response = dialog.run()
+        dialog.destroy()
+        if response != gtk.ResponseType.YES:
+            return
+        try:
+            os.remove(path)
+        except OSError as detail:
+            err = gtk.MessageDialog(
+                transient_for=self['window1'],
+                modal=True,
+                destroy_with_parent=True,
+                message_type=gtk.MessageType.ERROR,
+                buttons=gtk.ButtonsType.OK,
+                text=_("Could not delete %s: %s") % (base, detail),
+            )
+            err.run()
+            err.destroy()
+            return
+
+        was_current = (idx == getattr(self, 'current_idx', -1))
+        del self.names[idx]
+        self.log(_("Deleted %s") % base)
+
+        if not self.names:
+            self.rebuild_file_list(-1)
+            if was_current:
+                self.drag.escape()
+            return
+
+        if was_current:
+            new_idx = min(idx, len(self.names) - 1)
+            self.rebuild_file_list(new_idx)
+            self.drag.request_jump(new_idx)
+        elif idx < self.current_idx:
+            # Same image shifted down one slot in the list.
+            self.current_idx -= 1
+            self.rebuild_file_list(self.current_idx)
+        else:
+            self.rebuild_file_list(self.current_idx)
 
     def _sync_split_fill_color_button(self):
         if not getattr(self, 'split_fill_color_btn', None):
