@@ -820,12 +820,27 @@ class DragManagerBase(object):
         Split lines are intentionally not restored (reset in set_image).
         """
         if self.prev_w <= 0 or self.prev_h <= 0 or self.w <= 0 or self.h <= 0:
-            return
+            return False
         left = max(0, min(int(self.prev_left), max(self.w - 1, 0)))
         right = max(left + 1, min(int(self.prev_right), self.w))
         top = max(0, min(int(self.prev_top), max(self.h - 1, 0)))
         bottom = max(top + 1, min(int(self.prev_bottom), self.h))
         self.set_crop(top, left, right, bottom)
+        return True
+
+    def restore_prev_image_crop(self, record=True):
+        """User action: reset crop to the rectangle from the previous image."""
+        if self._image is None:
+            return False
+        if record:
+            self.push_history()
+        if not self.restore_prev_crop():
+            # Nothing stored yet (e.g. first image): drop empty history entry.
+            if record and self._undo_stack:
+                self._undo_stack.pop()
+                self._history_notify()
+            return False
+        return True
 
     def set_image(self, image):
         keep_history = getattr(self, '_keep_history_on_set_image', False)

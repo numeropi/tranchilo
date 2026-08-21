@@ -445,6 +445,7 @@ class DragManager(DragManagerBase):
     # TODO: should the coords be limited to [min..max] here or in set_crop? 
     def key(self, w, e):
         ctrl = bool(e.state & gdk.ModifierType.CONTROL_MASK)
+        shift = bool(e.state & gdk.ModifierType.SHIFT_MASK)
         if self.image is None:
             if e.keyval == gdk.KEY_Escape: self.escape()
             elif e.keyval == gdk.KEY_q or e.string == 'q': self.close()
@@ -480,6 +481,8 @@ class DragManager(DragManagerBase):
             self.zoom("in")
         elif ctrl and e.keyval in (gdk.KEY_minus, gdk.KEY_KP_Subtract):
             self.zoom("out")
+        elif ctrl and shift and e.keyval in (gdk.KEY_z, gdk.KEY_Z):
+            self.restore_prev_image_crop()
         elif ctrl and e.keyval in (gdk.KEY_z, gdk.KEY_Z):
             self.undo()
         elif ctrl and e.keyval in (gdk.KEY_y, gdk.KEY_Y):
