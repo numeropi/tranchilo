@@ -135,6 +135,7 @@ DEFAULT_SETTINGS = {
     "compress": "preserve",
     "split_fill_color": "#ffffff",
     "split_fill_missing": True,
+    "ask_resume_last": True,
     "recents": [],
 }
 
@@ -196,6 +197,10 @@ def load_settings():
             elif cp.has_option("cropgui", "split_ask_fill"):
                 # Older builds stored "ask"; treat as fill-enabled default.
                 settings["split_fill_missing"] = True
+            if cp.has_option("cropgui", "ask_resume_last"):
+                settings["ask_resume_last"] = cp.getboolean(
+                    "cropgui", "ask_resume_last",
+                    fallback=settings["ask_resume_last"])
         if cp.has_section("recents"):
             items = []
             for i in range(1, RECENT_MAX + 1):
@@ -222,6 +227,8 @@ def save_settings(settings):
                 "split_fill_color", DEFAULT_SETTINGS["split_fill_color"]))),
         "split_fill_missing": "true" if settings.get(
             "split_fill_missing", True) else "false",
+        "ask_resume_last": "true" if settings.get(
+            "ask_resume_last", True) else "false",
     }
     cp["recents"] = {}
     for i, path in enumerate(settings.get("recents") or [], start=1):
@@ -318,6 +325,33 @@ def crop_output_status(image_name, crop_subdir=False):
     if os.path.isfile(target):
         return "crop"
     return None
+
+
+def crop_output_mtime(image_name, crop_subdir=False):
+    """Newest mtime among crop/split outputs for image_name, or None."""
+    best = None
+    for path in crop_output_paths(image_name, crop_subdir):
+        try:
+            m = os.path.getmtime(path)
+        except OSError:
+            continue
+        if best is None or m > best:
+            best = m
+    return best
+
+
+def last_changed_image_index(names, crop_subdir=False):
+    """Index of the source whose crop/split output was modified last, or None."""
+    best_i = None
+    best_m = None
+    for i, path in enumerate(names):
+        m = crop_output_mtime(path, crop_subdir)
+        if m is None:
+            continue
+        if best_m is None or m > best_m:
+            best_m = m
+            best_i = i
+    return best_i
 
 
 class CropTask(object):

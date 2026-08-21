@@ -1381,6 +1381,12 @@ class App:
         crop_check.set_active(self.settings.get("crop_subdir", False))
         box.pack_start(crop_check, False, False, 0)
 
+        resume_check = gtk.CheckButton.new_with_label(
+            _("When opening a list, ask to resume after the last cropped/split file")
+        )
+        resume_check.set_active(self.settings.get("ask_resume_last", True))
+        box.pack_start(resume_check, False, False, 0)
+
         compress_box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
         compress_label = gtk.Label(label=_("Compression (TIFF and other non-JPEG):"))
         compress_label.set_xalign(0)
@@ -1451,6 +1457,7 @@ class App:
         response = dialog.run()
         if response == gtk.ResponseType.OK:
             self.settings["crop_subdir"] = crop_check.get_active()
+            self.settings["ask_resume_last"] = resume_check.get_active()
             active = compress_combo.get_active_id() or "preserve"
             self.settings["compress"] = active
             # Checked = transparency → split_fill_missing False (no solid fill).
@@ -1468,6 +1475,43 @@ class App:
             self.refresh_file_list_status()
             self.log(_("Settings saved"))
         dialog.destroy()
+
+    def maybe_resume_after_last(self, names, default_idx=0):
+        """If enabled, ask to open at last-changed output index + 1.
+
+        Returns default_idx when the setting is off, nothing to resume, or
+        the user declines.
+        """
+        if not self.settings.get("ask_resume_last", True):
+            return default_idx
+        if not names or default_idx >= len(names):
+            return default_idx
+        last = last_changed_image_index(names, bool(self.crop_subdir))
+        if last is None:
+            return default_idx
+        nxt = last + 1
+        if nxt >= len(names):
+            return default_idx
+        last_name = os.path.basename(names[last])
+        next_name = os.path.basename(names[nxt])
+        dialog = gtk.MessageDialog(
+            transient_for=self['window1'],
+            modal=True,
+            destroy_with_parent=True,
+            message_type=gtk.MessageType.QUESTION,
+            buttons=gtk.ButtonsType.YES_NO,
+            text=_("Resume after the last modified crop/split?"),
+        )
+        dialog.format_secondary_text(
+            _("Last processed: %s\nOpen next: %s (%d/%d)")
+            % (last_name, next_name, nxt + 1, len(names))
+        )
+        dialog.set_default_response(gtk.ResponseType.YES)
+        response = dialog.run()
+        dialog.destroy()
+        if response == gtk.ResponseType.YES:
+            return nxt
+        return default_idx
 
     def split_is_vertical(self, split_points, corners):
         """True if the split polyline is effectively a vertical cut."""
@@ -1507,6 +1551,8 @@ class App:
         self.names = list(self.files) if self.files else []
         idx = 0
         cli_files = bool(self.files)
+        if self.names:
+            idx = self.maybe_resume_after_last(self.names, 0)
         self.update_file_list(-1)
 
         while True:
@@ -1523,15 +1569,19 @@ class App:
                 if v == 4:
                     new_files = self.choose_files()
                     if new_files:
-                        idx = len(self.names)
+                        start = len(self.names)
                         self.names.extend(new_files)
+                        idx = self.maybe_resume_after_last(
+                            self.names[start:], 0) + start
                         self.update_file_list(idx)
                     continue
                 if v == 5:
                     new_files = self.choose_directory()
                     if new_files:
-                        idx = len(self.names)
+                        start = len(self.names)
                         self.names.extend(new_files)
+                        idx = self.maybe_resume_after_last(
+                            self.names[start:], 0) + start
                         self.update_file_list(idx)
                     continue
                 if v == 6:
@@ -1539,8 +1589,10 @@ class App:
                     self.pending_recent = None
                     new_files = self.open_recent_path(path)
                     if new_files:
-                        idx = len(self.names)
+                        start = len(self.names)
                         self.names.extend(new_files)
+                        idx = self.maybe_resume_after_last(
+                            self.names[start:], 0) + start
                         self.update_file_list(idx)
                     continue
                 if v == 7:
