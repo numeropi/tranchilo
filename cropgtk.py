@@ -322,6 +322,8 @@ class DragManager(DragManagerBase):
         crop_menu = self.g['menuitem_crop']
         if crop_menu is not None:
             self.g._set_menu_item_label(crop_menu, label)
+        if hasattr(self.g, 'update_crop_button_tooltip'):
+            self.g.update_crop_button_tooltip()
         if not self.split_mode:
             self.split_hover = False
             box = self.g['eventbox1']
@@ -331,6 +333,11 @@ class DragManager(DragManagerBase):
             self.g.update_split_fill_bar()
         if self.image is not None:
             self.render()
+
+    def toggle_split(self, *args):
+        btn = self.g['toolbutton_split']
+        if btn is not None:
+            btn.set_active(not btn.get_active())
 
     def escape(self, *args):
         self.result = 0
@@ -456,13 +463,13 @@ class DragManager(DragManagerBase):
         elif e.keyval in (gdk.KEY_Left, gdk.KEY_KP_Left,
                           gdk.KEY_Up, gdk.KEY_KP_Up):
             if shift and self.split_mode:
-                self.nudge_split_horizontal(-0.005)
+                self.nudge_split_horizontal(-0.0025)
             elif self._nav_can_previous():
                 self.previous()
         elif e.keyval in (gdk.KEY_Right, gdk.KEY_KP_Right,
                           gdk.KEY_Down, gdk.KEY_KP_Down):
             if shift and self.split_mode:
-                self.nudge_split_horizontal(0.005)
+                self.nudge_split_horizontal(0.0025)
             elif self._nav_can_next():
                 self.escape()
         elif ctrl and e.keyval in (gdk.KEY_c, gdk.KEY_C): self.done()
@@ -478,6 +485,8 @@ class DragManager(DragManagerBase):
             self.undo()
         elif ctrl and e.keyval in (gdk.KEY_y, gdk.KEY_Y):
             self.redo()
+        elif ctrl and e.keyval in (gdk.KEY_s, gdk.KEY_S):
+            self.toggle_split()
         elif e.string:
             if self.round_right_and_bottom:
                 b_delta = self.round_y
@@ -629,6 +638,7 @@ class App:
         self.setup_menu()
         self.setup_split_fill_bar()
         self.setup_file_list()
+        self.setup_toolbar_tooltips()
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
@@ -666,6 +676,35 @@ class App:
         menu.show_all()
         btn.set_menu(menu)
         btn.connect("clicked", self.drag.request_open)
+
+    def setup_toolbar_tooltips(self):
+        """Show keyboard shortcuts when hovering toolbar buttons."""
+        tips = (
+            ('toolbutton_open',
+             _("Open File… (Ctrl+O)\nOpen Directory… (Ctrl+D)")),
+            ('toolbutton_split', _("Toggle split mode (Ctrl+S)")),
+            ('toolbutton_prev', _("Previous image (← / ↑)")),
+            ('toolbutton2', _("Next image (→ / ↓ / Esc)")),
+            ('toolbutton3', _("Rotate left (,)")),
+            ('toolbutton4', _("Rotate right (.)")),
+            ('toolbutton_zoom_in', _("Zoom in (z / Ctrl++)")),
+            ('toolbutton_zoom_out', _("Zoom out (Z / Ctrl+-)")),
+            ('toolbutton_settings', _("Settings")),
+        )
+        for name, text in tips:
+            btn = self[name]
+            if btn is not None:
+                btn.set_tooltip_text(text)
+        self.update_crop_button_tooltip()
+
+    def update_crop_button_tooltip(self):
+        btn = self['toolbutton1']
+        if btn is None:
+            return
+        if getattr(self.drag, 'split_mode', False):
+            btn.set_tooltip_text(_("Crop & Split (Ctrl+C / Enter)"))
+        else:
+            btn.set_tooltip_text(_("Crop (Ctrl+C / Enter)"))
 
     def setup_split_fill_bar(self):
         """Put split fill options to the left of the crop details row."""

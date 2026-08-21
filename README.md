@@ -70,8 +70,9 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `Ctrl+D` | Open Dir... |
 | Open combo | Choose **Open File...** or **Open Dir...** |
 | `Ctrl+C` / `Enter` | Crop (save) |
-| `Escape` / `Right` / `n` | Next image (when available) |
-| `Left` | Previous image (when available) |
+| `Ctrl+S` | Toggle Split mode |
+| `Escape` / `Right` / `Down` / `n` | Next image (when available) |
+| `Left` / `Up` | Previous image (when available) |
 | `s` | Save and stay on current image |
 | `q` | Quit |
 | `,` / `<` | Rotate left |
