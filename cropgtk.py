@@ -1337,6 +1337,7 @@ class App:
             ('menuitem_recents', 'document-open-recent'),
             ('menuitem_undo', 'edit-undo'),
             ('menuitem_redo', 'edit-redo'),
+            ('menuitem_reset_crop', 'view-restore'),
             ('menuitem_crop', 'edit-cut'),
             ('menuitem_rotate_left', 'object-rotate-left'),
             ('menuitem_rotate_right', 'object-rotate-right'),
@@ -1365,10 +1366,11 @@ class App:
             item.add(box)
             box.show_all()
 
-        # Show Ctrl+Z / Ctrl+Y next to Undo / Redo labels.
+        # Show Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z next to history actions.
         for name, accel in (
             ('menuitem_undo', '<Primary>z'),
             ('menuitem_redo', '<Primary>y'),
+            ('menuitem_reset_crop', '<Primary><Shift>z'),
         ):
             item = self[name]
             if item is None:
@@ -1385,6 +1387,8 @@ class App:
             ('menuitem_open_dir', self.drag.request_open_dir),
             ('menuitem_undo', self.drag.undo),
             ('menuitem_redo', self.drag.redo),
+            ('menuitem_reset_crop',
+             lambda *a: self.drag.restore_prev_image_crop()),
             ('menuitem_crop', self.drag.done),
             ('menuitem_rotate_left', self.drag.ccw),
             ('menuitem_rotate_right', self.drag.cw),
@@ -1406,10 +1410,13 @@ class App:
             return
         undo = self['menuitem_undo']
         redo = self['menuitem_redo']
+        reset = self['menuitem_reset_crop']
         if undo is not None:
             undo.set_sensitive(drag.can_undo())
         if redo is not None:
             redo.set_sensitive(drag.can_redo())
+        if reset is not None:
+            reset.set_sensitive(drag.can_restore_prev_image_crop())
 
     def _set_menu_item_label(self, item, text):
         """Update label text for a menu item that has an icon+label box."""

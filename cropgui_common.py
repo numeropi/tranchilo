@@ -1032,6 +1032,15 @@ class DragManagerBase(object):
         self.set_crop(top, left, right, bottom)
         return True
 
+    def can_restore_prev_image_crop(self):
+        """True when a previous-image crop rectangle is available to restore."""
+        return (
+            self._image is not None
+            and getattr(self, 'prev_w', 0) > 0
+            and getattr(self, 'prev_h', 0) > 0
+            and self.w > 0 and self.h > 0
+        )
+
     def restore_prev_image_crop(self, record=True):
         """User action: reset crop to the rectangle from the previous image."""
         if self._image is None:

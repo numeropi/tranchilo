@@ -99,6 +99,14 @@
 		    </object>
 		  </child>
 		  <child>
+		    <object class="GtkMenuItem" id="menuitem_reset_crop">
+		      <property name="visible">True</property>
+		      <property name="label" translatable="yes">Reset crop area</property>
+		      <property name="use_underline">True</property>
+		      <property name="sensitive">False</property>
+		    </object>
+		  </child>
+		  <child>
 		    <object class="GtkSeparatorMenuItem" id="separatormenuitem_edit_history">
 		      <property name="visible">True</property>
 		    </object>
