@@ -456,13 +456,13 @@ class DragManager(DragManagerBase):
         elif e.keyval in (gdk.KEY_Left, gdk.KEY_KP_Left,
                           gdk.KEY_Up, gdk.KEY_KP_Up):
             if shift and self.split_mode:
-                self.nudge_split_horizontal(-0.01)
+                self.nudge_split_horizontal(-0.005)
             elif self._nav_can_previous():
                 self.previous()
         elif e.keyval in (gdk.KEY_Right, gdk.KEY_KP_Right,
                           gdk.KEY_Down, gdk.KEY_KP_Down):
             if shift and self.split_mode:
-                self.nudge_split_horizontal(0.01)
+                self.nudge_split_horizontal(0.005)
             elif self._nav_can_next():
                 self.escape()
         elif ctrl and e.keyval in (gdk.KEY_c, gdk.KEY_C): self.done()
