@@ -118,9 +118,10 @@ set the optional -f flag to switch between _tk_ and _gtk_ (the default) flavor o
 
 ## Development status
 
-The author (@jepler) is not actively developing this project.
-Issues and pull requests are not likely to be acted on.
-I would be interested in passing this project to a new maintainer.
+The original author (@jepler) is no longer actively developing this project.
+Maintenance continues on [@kapis](https://codeberg.org/kapis)'s fork:
+[codeberg.org/kapis/cropgui](https://codeberg.org/kapis/cropgui).
+Please open issues and pull requests there.
 
 ## License
 
