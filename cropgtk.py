@@ -34,6 +34,7 @@ import datetime
 import signal
 import subprocess
 import sys
+import threading
 import traceback
 import webbrowser
 
@@ -660,6 +661,7 @@ class App:
         self.setup_file_list()
         self.setup_toolbar_tooltips()
         self.setup_toolbar_visibility()
+        self.setup_batch_progress()
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
@@ -808,6 +810,25 @@ class App:
             toolbar.show()
         else:
             toolbar.hide()
+
+    def setup_batch_progress(self):
+        """Progress bar above the status bar for non-blocking batch jobs."""
+        vbox = self['vbox1']
+        status = self['statusbar1']
+        self._batch_busy = False
+        self.batch_progress = gtk.ProgressBar()
+        self.batch_progress.set_show_text(True)
+        self.batch_progress.set_no_show_all(True)
+        self.batch_progress.hide()
+        if vbox is None:
+            return
+        vbox.pack_start(self.batch_progress, False, False, 2)
+        if status is not None:
+            try:
+                sb_idx = list(vbox.get_children()).index(status)
+                vbox.reorder_child(self.batch_progress, sb_idx)
+            except ValueError:
+                pass
 
     def setup_file_list(self):
         """Right-hand list of opened files with crop/split status icons."""
@@ -1164,6 +1185,10 @@ class App:
                 self.drag.rotate_cw(record=True)
             return
 
+        if getattr(self, '_batch_busy', False):
+            self.log(_("A batch operation is already running"))
+            return
+
         n = len(indices)
         if direction == 'ccw':
             title = _("Rotate left?")
@@ -1188,23 +1213,58 @@ class App:
         if response != gtk.ResponseType.YES:
             return
 
-        errors = []
-        for idx in indices:
-            path = self.names[idx]
-            err = rotate_image_file(path, direction)
-            if err:
-                errors.append("%s: %s" % (os.path.basename(path), err))
+        paths = [self.names[i] for i in indices]
+        self._start_batch_rotate(paths, direction, current in indices, n)
 
+    def _start_batch_rotate(self, paths, direction, reload_current, n):
+        """Run disk rotations in a worker thread; update a bottom progress bar."""
+        self._batch_busy = True
+        bar = getattr(self, 'batch_progress', None)
+        if bar is not None:
+            bar.set_fraction(0.0)
+            bar.set_text(_("Rotating 0/%d…") % n)
+            bar.show()
+        self.log(_("Rotating 0/%d…") % n)
+
+        def worker():
+            errors = []
+            for i, path in enumerate(paths):
+                err = rotate_image_file(path, direction)
+                if err:
+                    errors.append("%s: %s" % (os.path.basename(path), err))
+                done = i + 1
+                GLib.idle_add(
+                    self._on_batch_rotate_progress, done, n,
+                    os.path.basename(path))
+            GLib.idle_add(
+                self._on_batch_rotate_done, errors, n, reload_current)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_batch_rotate_progress(self, done, n, name):
+        bar = getattr(self, 'batch_progress', None)
+        if bar is not None:
+            bar.set_fraction(done / float(max(n, 1)))
+            bar.set_text(_("Rotating %d/%d: %s") % (done, n, name))
+        self.log(_("Rotating %d/%d…") % (done, n))
+        return False
+
+    def _on_batch_rotate_done(self, errors, n, reload_current):
+        self._batch_busy = False
+        bar = getattr(self, 'batch_progress', None)
+        if bar is not None:
+            bar.hide()
+            bar.set_fraction(0.0)
+            bar.set_text("")
         if errors:
             self.show_error(
                 _("Some rotations failed:\n%s") % "\n".join(errors[:12]),
                 title=_("Rotate error"))
         else:
             self.log(_("Rotated %d images") % n)
-
-        # Reload the image being edited if it was among the rotated files.
-        if current in indices:
-            self.drag.request_jump(current)
+        if reload_current and getattr(self, 'current_idx', -1) >= 0:
+            self.drag.request_jump(self.current_idx)
+        return False
 
     def _jump_to_file_index(self, idx):
         if idx < 0 or idx >= len(self.names):
