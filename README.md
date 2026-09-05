@@ -73,7 +73,7 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `Ctrl+S` | Toggle Split mode |
 | `Ctrl+Z` | Undo last crop/split/rotate change |
 | `Ctrl+Y` | Redo |
-| `Ctrl+Shift+Z` | Reset crop to the 4 extremes saved when you last changed image |
+| `Ctrl+Shift+Z` | Walk back through distinct crop areas saved when changing images (one older region per press) |
 | `←` / `→` | Move split line horizontally (0.25%; Split mode) |
 | `Shift+←` / `Shift+→` | Move crop left edge (0.25%) |
 | `Shift+↑` / `Shift+↓` | Move crop bottom edge (0.25%) |

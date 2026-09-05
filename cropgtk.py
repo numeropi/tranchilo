@@ -505,10 +505,7 @@ class DragManager(DragManagerBase):
             self.zoom("out")
         elif ctrl and shift and e.keyval in (gdk.KEY_z, gdk.KEY_Z):
             if self.restore_prev_image_crop():
-                if self.crop_matches_baseline():
-                    self.g.log(_("Crop area reset to previous"))
-                else:
-                    self.g.log(_("Crop area reset to previous-1"))
+                self.g.log(_("Crop area reset to previous"))
             else:
                 self.g.log(_("No previous crop area to restore"))
         elif ctrl and e.keyval in (gdk.KEY_z, gdk.KEY_Z):
@@ -1859,10 +1856,7 @@ class App:
 
     def _on_reset_crop_area(self, *_args):
         if self.drag.restore_prev_image_crop():
-            if self.drag.crop_matches_baseline():
-                self.log(_("Crop area reset to previous"))
-            else:
-                self.log(_("Crop area reset to previous-1"))
+            self.log(_("Crop area reset to previous"))
         else:
             self.log(_("No previous crop area to restore"))
 
@@ -2411,8 +2405,8 @@ class App:
             if rotation in (3,6,8):
                 while drag.rotation != rotation:
                     drag.rotate_ccw()
-            # Carry last crop (anterior) into this image. Reset uses anterior-1
-            # if the crop was not edited, otherwise anterior again.
+            # Carry last crop into this image. Ctrl+Shift+Z walks older
+            # distinct saved crop regions one step at a time.
             drag.restore_prev_crop()
             drag.set_crop_baseline()
             drag.clear_history()

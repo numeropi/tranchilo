@@ -293,7 +293,7 @@ try:
         thumbnail = image.copy()
         thumbnail.thumbnail((drag.w//drag.scale, drag.h//drag.scale))
         drag.image = thumbnail
-        # Carry previous crop forward; Ctrl+Shift+Z uses prev / prev-1.
+        # Carry previous crop forward; Ctrl+Shift+Z walks older distinct crops.
         drag.restore_prev_crop()
         drag.set_crop_baseline()
 

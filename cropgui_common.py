@@ -782,13 +782,12 @@ class DragManagerBase(object):
         self.prev_w = self.prev_h = 0
         self.prev_top = self.prev_bottom = 0
         self.prev_left = self.prev_right = 0
-        # Crop extremes saved when leaving images (two levels):
-        #   _saved_crop_corners      = previous image (anterior)
-        #   _saved_crop_corners_prev1 = image before that (anterior-1)
-        # Reset uses prev1 when the current crop was not changed; otherwise prev.
-        self._saved_crop_corners = None
-        self._saved_crop_corners_prev1 = None
+        # Distinct crop extremes saved when leaving images (oldest → newest).
+        # Ctrl+Shift+Z walks one step further back each press.
+        self._saved_crop_stack = []
         self._crop_baseline = None
+        self._crop_reset_depth = 0
+        self._crop_reset_applied = None
         self.split_mode = False
         self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
         self.split_customized = False
@@ -1038,24 +1037,35 @@ class DragManagerBase(object):
         self.render()
         return True
 
-    def save_prev_crop(self):
-        """Remember the current crop extremes when changing image.
-
-        Keeps two levels: previous image and the one before that. The newest
-        snapshot is also used to carry the crop into the next image.
-        """
+    def _current_crop_corners(self):
+        """Return current crop as (top, left, right, bottom), or None."""
         if self._image is None or self.w <= 0 or self.h <= 0:
-            return False
+            return None
         top, left, right, bottom = (
             int(self.top), int(self.left), int(self.right), int(self.bottom))
         if right <= left or bottom <= top:
+            return None
+        return (top, left, right, bottom)
+
+    def save_prev_crop(self):
+        """Remember the current crop extremes when changing image.
+
+        Only pushes when the rectangle differs from the newest saved one.
+        The tip of the stack is also used to carry the crop into the next image.
+        """
+        corners = self._current_crop_corners()
+        if corners is None:
             return False
-        corners = (top, left, right, bottom)
-        # Shift: current previous becomes previous-1.
-        if self._saved_crop_corners is not None:
-            self._saved_crop_corners_prev1 = self._saved_crop_corners
-        self._saved_crop_corners = corners
+        stack = self._saved_crop_stack
+        if not stack or stack[-1] != corners:
+            stack.append(corners)
+            limit = getattr(self, '_history_limit', 50)
+            while len(stack) > limit:
+                stack.pop(0)
+        self._crop_reset_depth = 0
+        self._crop_reset_applied = None
         # Keep legacy fields in sync for any older call sites.
+        top, left, right, bottom = corners
         self.prev_w = self.w
         self.prev_h = self.h
         self.prev_top = top
@@ -1067,11 +1077,7 @@ class DragManagerBase(object):
 
     def set_crop_baseline(self):
         """Record the crop applied when this image was opened (before edits)."""
-        if self._image is None or self.w <= 0 or self.h <= 0:
-            self._crop_baseline = None
-            return
-        self._crop_baseline = (
-            int(self.top), int(self.left), int(self.right), int(self.bottom))
+        self._crop_baseline = self._current_crop_corners()
         self._history_notify()
 
     def crop_matches_baseline(self):
@@ -1079,9 +1085,7 @@ class DragManagerBase(object):
         base = getattr(self, '_crop_baseline', None)
         if base is None:
             return True
-        return (
-            int(self.top), int(self.left), int(self.right), int(self.bottom)
-        ) == base
+        return self._current_crop_corners() == base
 
     def _apply_crop_corners(self, corners):
         """Apply (top, left, right, bottom), clamped to this image size."""
@@ -1100,35 +1104,59 @@ class DragManagerBase(object):
         return True
 
     def restore_prev_crop(self):
-        """Apply the previous-image crop (anterior), clamped to this size."""
-        return self._apply_crop_corners(
-            getattr(self, '_saved_crop_corners', None))
+        """Apply the newest saved crop, clamped to this image size."""
+        stack = getattr(self, '_saved_crop_stack', None) or []
+        if not stack:
+            return False
+        if not self._apply_crop_corners(stack[-1]):
+            return False
+        # Carried tip counts as depth 1 so the first Reset goes older.
+        self._crop_reset_depth = 1
+        self._crop_reset_applied = self._current_crop_corners()
+        return True
 
-    def _reset_target_crop_corners(self):
-        """Corners Reset should apply: prev-1 if untouched, else previous."""
-        if self._image is None or self.w <= 0 or self.h <= 0:
+    def _crop_stack_depth(self):
+        """How far back the current crop is in the saved stack (0 = not in it).
+
+        1 = newest tip, 2 = one older, etc. Uses the last Reset walk position
+        when clamping made the live crop differ from the stored corners.
+        """
+        stack = getattr(self, '_saved_crop_stack', None) or []
+        current = self._current_crop_corners()
+        if not stack or current is None:
+            return 0
+        for i in range(len(stack) - 1, -1, -1):
+            if stack[i] == current:
+                return len(stack) - i
+        depth = getattr(self, '_crop_reset_depth', 0)
+        applied = getattr(self, '_crop_reset_applied', None)
+        if depth > 0 and depth <= len(stack) and applied is not None and current == applied:
+            return depth
+        return 0
+
+    def _next_prev_image_crop_corners(self):
+        """Next older crop corners for Reset / Ctrl+Shift+Z, or None."""
+        stack = getattr(self, '_saved_crop_stack', None) or []
+        if not stack or self._image is None:
             return None
-        prev = getattr(self, '_saved_crop_corners', None)
-        prev1 = getattr(self, '_saved_crop_corners_prev1', None)
-        if self.crop_matches_baseline():
-            if prev1 is not None and len(prev1) == 4:
-                return prev1
+        next_depth = self._crop_stack_depth() + 1
+        if next_depth > len(stack):
             return None
-        if prev is not None and len(prev) == 4:
-            return prev
-        return None
+        return stack[-next_depth]
 
     def can_restore_prev_image_crop(self):
-        """True when Reset crop area has a useful snapshot to apply."""
-        return self._reset_target_crop_corners() is not None
+        """True when Reset crop area can walk one step further back."""
+        return self._next_prev_image_crop_corners() is not None
 
     def restore_prev_image_crop(self, record=True):
-        """Reset crop: untouched → anterior-1; after edits → anterior."""
+        """Walk one step further back through distinct saved crop regions."""
         if self._image is None:
             return False
-        corners = self._reset_target_crop_corners()
-        if corners is None:
+        stack = getattr(self, '_saved_crop_stack', None) or []
+        next_depth = self._crop_stack_depth() + 1
+        if not stack or next_depth > len(stack):
             return False
+        corners = stack[-next_depth]
         if record:
             self.push_history()
         if not self._apply_crop_corners(corners):
@@ -1136,6 +1164,8 @@ class DragManagerBase(object):
                 self._undo_stack.pop()
                 self._history_notify()
             return False
+        self._crop_reset_depth = next_depth
+        self._crop_reset_applied = self._current_crop_corners()
         self._history_notify()
         return True
 
@@ -1170,7 +1200,8 @@ class DragManagerBase(object):
     def image_or_rotation_changed(self):
         self._image = image = self.apply_rotation(self._orig_image)
         # Always start from a full-frame crop. The remembered rectangle from
-        # the previous image is applied only via Reset crop area (Ctrl+Shift+Z).
+        # the previous image is applied via restore_prev_crop(); further
+        # history is available with Reset crop area (Ctrl+Shift+Z).
         self.top, self.bottom = self.fix(
             0, self.h, self.h, self.round_y, self.rotation in (3, 8))
         self.left, self.right = self.fix(
