@@ -184,6 +184,14 @@
 		      <property name="active">True</property>
 		    </object>
 		  </child>
+		  <child>
+		    <object class="GtkCheckMenuItem" id="menuitem_show_statusbar">
+		      <property name="visible">True</property>
+		      <property name="label" translatable="yes">Show status bar</property>
+		      <property name="use_underline">True</property>
+		      <property name="active">True</property>
+		    </object>
+		  </child>
 		</object>
 	      </child>
 	    </object>

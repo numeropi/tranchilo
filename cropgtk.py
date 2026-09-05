@@ -675,6 +675,7 @@ class App:
         self.setup_file_list()
         self.setup_toolbar_tooltips()
         self.setup_toolbar_visibility()
+        self.setup_statusbar_visibility()
         self.setup_batch_progress()
         self.setup_deskew_bar()
         self.task = CropTask(self)
@@ -825,6 +826,30 @@ class App:
             toolbar.show()
         else:
             toolbar.hide()
+
+    def setup_statusbar_visibility(self):
+        """View → Show status bar checkbox; persist preference."""
+        item = self['menuitem_show_statusbar']
+        show = bool(self.settings.get("show_statusbar", True))
+        if item is not None:
+            item.set_active(show)
+            item.connect('toggled', self.on_show_statusbar_toggled)
+        self._apply_statusbar_visibility(show)
+
+    def on_show_statusbar_toggled(self, item):
+        show = bool(item.get_active())
+        self.settings["show_statusbar"] = show
+        save_settings(self.settings)
+        self._apply_statusbar_visibility(show)
+
+    def _apply_statusbar_visibility(self, show):
+        status = self['statusbar1']
+        if status is None:
+            return
+        if show:
+            status.show()
+        else:
+            status.hide()
 
     def setup_batch_progress(self):
         """Progress bar above the status bar for non-blocking batch jobs."""

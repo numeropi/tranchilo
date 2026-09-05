@@ -139,6 +139,7 @@ DEFAULT_SETTINGS = {
     "split_fill_missing": True,
     "ask_resume_last": True,
     "show_toolbar": True,
+    "show_statusbar": True,
     "recents": [],
 }
 
@@ -208,6 +209,10 @@ def load_settings():
                 settings["show_toolbar"] = cp.getboolean(
                     "cropgui", "show_toolbar",
                     fallback=settings["show_toolbar"])
+            if cp.has_option("cropgui", "show_statusbar"):
+                settings["show_statusbar"] = cp.getboolean(
+                    "cropgui", "show_statusbar",
+                    fallback=settings["show_statusbar"])
         if cp.has_section("recents"):
             items = []
             for i in range(1, RECENT_MAX + 1):
@@ -238,6 +243,8 @@ def save_settings(settings):
             "ask_resume_last", True) else "false",
         "show_toolbar": "true" if settings.get(
             "show_toolbar", True) else "false",
+        "show_statusbar": "true" if settings.get(
+            "show_statusbar", True) else "false",
     }
     cp["recents"] = {}
     for i, path in enumerate(settings.get("recents") or [], start=1):
