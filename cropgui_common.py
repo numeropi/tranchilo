@@ -223,6 +223,20 @@ def color_for_image_mode(rgb, mode):
     return 0
 
 
+def rotate_image(img, angle_deg, expand=True, fill_rgb=(255, 255, 255)):
+    """Rotate a PIL image; fillcolor matches the image mode (fixes L vs RGB)."""
+    if abs(float(angle_deg)) < 1e-6:
+        return img.copy()
+    src = img
+    # Modes that need a multi-element fillcolor must be handled explicitly;
+    # convert anything else (P, CMYK, …) to RGB before rotating.
+    if src.mode not in ("RGB", "RGBA", "L", "LA"):
+        src = src.convert("RGB")
+    fill = color_for_image_mode(fill_rgb, src.mode)
+    return src.rotate(
+        float(angle_deg), resample=Image.BICUBIC, expand=expand, fillcolor=fill)
+
+
 def load_settings():
     """Load persistent settings from ~/.config/cropgui/settings.ini."""
     settings = dict(DEFAULT_SETTINGS)
@@ -414,8 +428,9 @@ def system_ram_percent():
 CropRequest = namedtuple(
     "CropRequest",
     ["image", "image_name", "corners", "rotation", "target", "split",
-     "split_points", "split_fill", "split_fill_color", "on_done"],
-    defaults=(False, DEFAULT_SPLIT_POINTS, True, "#ffffff", None),
+     "split_points", "split_fill", "split_fill_color", "save_from_memory",
+     "on_done"],
+    defaults=(False, DEFAULT_SPLIT_POINTS, True, "#ffffff", False, None),
 )
 
 
@@ -673,11 +688,20 @@ class CropTask(object):
                 else:
                     rotation = "none"
 
+                # In-memory deskew (or other raster edits): crop with PIL — the
+                # on-disk file no longer matches the working pixels.
+                if getattr(task, "save_from_memory", False):
+                    started_write = True
+                    self._save_crop_from_memory(task)
                 # Copy file if no cropping or rotation.
-                if (r + b - l - t) == (image.width + image.height) and rotation == "none":
+                elif (r + b - l - t) == (image.width + image.height) and rotation == "none":
                     command = ["nice", "cp", image_name, target]
                     if platform.system() == 'Windows':
                         command = ["copy", image_name, target]
+                    print(" ".join(command))
+                    started_write = True
+                    self._run_write_command(command)
+                    self._ensure_written(target)
                 # JPEG crop uses jpegtran
                 elif image.format == "JPEG" or image.format == "MPO":
                     command = ["nice", "jpegtran"]
@@ -691,6 +715,10 @@ class CropTask(object):
                         "-outfile", target,
                         image_name,
                     ]
+                    print(" ".join(command))
+                    started_write = True
+                    self._run_write_command(command)
+                    self._ensure_written(target)
                 # All other images use ImageMagick convert.
                 else:
                     command = ["nice", "convert"]
@@ -702,17 +730,18 @@ class CropTask(object):
                         image_name, "-crop", cropspec, '+repage',
                     ] + imagemagick_compress_args(
                         image, self.compress_mode) + [target]
+                    print(" ".join(command))
+                    started_write = True
+                    self._run_write_command(command)
+                    self._ensure_written(target)
 
-                print(" ".join(command))
-                started_write = True
-                self._run_write_command(command)
-                self._ensure_written(target)
-                subprocess.call(
-                    ["exiftool", "-overwrite_original", "-Orientation=1",
-                     "-ifd1:all=", "-n", target],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                if not getattr(task, "save_from_memory", False):
+                    subprocess.call(
+                        ["exiftool", "-overwrite_original", "-Orientation=1",
+                         "-ifd1:all=", "-n", target],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
                 if task.split:
                     self.split_cropped(
                         target, image, task.split_points,
@@ -732,6 +761,55 @@ class CropTask(object):
                         on_done(ok)
                     except Exception:
                         pass
+
+    def _save_crop_from_memory(self, task):
+        """Crop/rotate a working PIL image to target (deskew-in-memory path)."""
+        img = task.image
+        if img is None:
+            raise ValueError(_("No in-memory image to save"))
+        rotation_int = task.rotation
+        # jpegtran: 90 = CW, 270 = CCW. PIL ROTATE_90 = CCW, ROTATE_270 = CW.
+        if rotation_int == 3:
+            img = img.transpose(Image.ROTATE_180)
+        elif rotation_int == 6:
+            img = img.transpose(Image.ROTATE_270)
+        elif rotation_int == 8:
+            img = img.transpose(Image.ROTATE_90)
+        else:
+            img = img.copy()
+        t, l, r, b = task.corners
+        l = max(0, int(l))
+        t = max(0, int(t))
+        r = min(img.size[0], int(r))
+        b = min(img.size[1], int(b))
+        if r <= l or b <= t:
+            raise ValueError(_("Invalid crop rectangle"))
+        cropped = img.crop((l, t, r, b))
+        target = task.target
+        ext = os.path.splitext(target)[1].lower()
+        save_kw = {}
+        fmt = None
+        if ext in (".jpg", ".jpeg"):
+            fmt = "JPEG"
+            if cropped.mode not in ("RGB", "L"):
+                cropped = cropped.convert("RGB")
+            save_kw["quality"] = 95
+        elif ext == ".png":
+            fmt = "PNG"
+        elif ext in (".tif", ".tiff"):
+            fmt = "TIFF"
+        if fmt:
+            cropped.save(target, format=fmt, **save_kw)
+        else:
+            cropped.save(target, **save_kw)
+        self._ensure_written(target)
+        if fmt == "JPEG":
+            subprocess.call(
+                ["exiftool", "-overwrite_original", "-Orientation=1",
+                 "-ifd1:all=", "-n", target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
     def _split_polygon_side(self, cropped, polygon, fill_rgb, empty=False):
         """Return one side of a split as a rectangular image.
@@ -2077,12 +2155,7 @@ def apply_deskew_to_file(path, angle_deg):
     try:
         img = Image.open(path)
         fmt = (img.format or "").upper()
-        # Expand so corners are kept; fill with white (scans) / near-black fallback.
-        fill = (255, 255, 255) if img.mode in ("RGB", "L") else 255
-        if img.mode == "RGBA":
-            fill = (255, 255, 255, 255)
-        rotated = img.rotate(
-            float(angle_deg), resample=Image.BICUBIC, expand=True, fillcolor=fill)
+        rotated = rotate_image(img, angle_deg, expand=True)
         save_kw = {}
         if fmt in ("JPEG", "MPO") or path.lower().endswith((".jpg", ".jpeg")):
             if rotated.mode not in ("RGB", "L"):
@@ -2103,7 +2176,7 @@ def apply_deskew_to_file(path, angle_deg):
             else:
                 rotated.save(tmp, **save_kw)
             os.replace(tmp, path)
-    except (OSError, IOError, ValueError) as detail:
+    except (OSError, IOError, ValueError, TypeError) as detail:
         return str(detail)
     finally:
         try:

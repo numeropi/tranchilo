@@ -331,9 +331,10 @@ class DragManager(DragManagerBase):
         self.g.update_split_fill_bar()
 
     def done(self, *args):
+        # Apply pending deskew in memory, then continue with crop.
         if getattr(self, 'deskew_mode', False):
-            self.g.apply_deskew()
-            return
+            if not self.g.apply_deskew_in_memory():
+                return
         self.result = 1
         self.loop.quit()
 
@@ -368,6 +369,9 @@ class DragManager(DragManagerBase):
         self.loop.quit()
 
     def save_and_stay(self, *args):
+        if getattr(self, 'deskew_mode', False):
+            if not self.g.apply_deskew_in_memory():
+                return
         self.result = 2
         self.loop.quit()
 
@@ -715,6 +719,8 @@ class App:
         self.pending_jump = None
         self.names = list(files) if files else []
         self.current_idx = -1
+        self.working_image = None
+        self.memory_image_dirty = False
         self.update_recents_menu()
         self['window1'].set_title(_("Tranchilo"))
         self.apply_app_icon()
@@ -948,18 +954,45 @@ class App:
                 pass
 
     def setup_deskew_bar(self):
-        """Top bar with Auto/Manual deskew controls (hidden until Deskew mode)."""
-        vbox = self['vbox1']
-        toolbar = self['toolbar1']
+        """Deskew controls live in a floating dialog (angle + Apply)."""
         self._deskew_ui_guard = False
-        self.deskew_bar = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
-        self.deskew_bar.set_margin_start(8)
-        self.deskew_bar.set_margin_end(8)
-        self.deskew_bar.set_margin_top(4)
-        self.deskew_bar.set_margin_bottom(4)
-        self.deskew_bar.set_no_show_all(True)
+        self.deskew_bar = None
+        self.deskew_dialog = None
+        self.deskew_auto_btn = None
+        self.deskew_manual_btn = None
+        self.deskew_angle_spin = None
+        self.deskew_apply_btn = None
+        self.deskew_cancel_btn = None
+        self.deskew_angle_label = None
 
-        lbl = gtk.Label(label=_("Deskew:"))
+    def _ensure_deskew_dialog(self):
+        """Create the deskew dialog once; reuse while the app runs."""
+        if getattr(self, 'deskew_dialog', None) is not None:
+            return self.deskew_dialog
+
+        dialog = gtk.Dialog(
+            title=_("Deskew"),
+            transient_for=self['window1'],
+            modal=False,
+            destroy_with_parent=True,
+        )
+        dialog.set_resizable(False)
+        dialog.set_keep_above(True)
+        dialog.set_deletable(True)
+        dialog.connect('delete-event', self._on_deskew_dialog_delete)
+
+        box = dialog.get_content_area()
+        box.set_spacing(10)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        box.set_margin_top(12)
+        box.set_margin_bottom(8)
+
+        self.deskew_angle_label = gtk.Label()
+        self.deskew_angle_label.set_xalign(0.0)
+        self._deskew_update_angle_label(0.0)
+
+        row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
         self.deskew_auto_btn = gtk.ToggleButton(label=_("Auto"))
         self.deskew_manual_btn = gtk.ToggleButton(label=_("Manual"))
         self.deskew_auto_btn.set_active(True)
@@ -967,35 +1000,61 @@ class App:
         self.deskew_angle_spin.set_digits(2)
         self.deskew_angle_spin.set_value(0.0)
         self.deskew_angle_spin.set_width_chars(7)
-        deg_lbl = gtk.Label(label=_("°"))
-        self.deskew_apply_btn = gtk.Button(label=_("Apply"))
-        self.deskew_cancel_btn = gtk.Button(label=_("Cancel"))
+        row.pack_start(self.deskew_auto_btn, False, False, 0)
+        row.pack_start(self.deskew_manual_btn, False, False, 0)
+        row.pack_start(gtk.Label(label=_("Angle:")), False, False, 0)
+        row.pack_start(self.deskew_angle_spin, False, False, 0)
+        row.pack_start(gtk.Label(label=_("°")), False, False, 0)
 
-        self.deskew_bar.pack_start(lbl, False, False, 0)
-        self.deskew_bar.pack_start(self.deskew_auto_btn, False, False, 0)
-        self.deskew_bar.pack_start(self.deskew_manual_btn, False, False, 0)
-        self.deskew_bar.pack_start(gtk.Label(label=_("Angle:")), False, False, 0)
-        self.deskew_bar.pack_start(self.deskew_angle_spin, False, False, 0)
-        self.deskew_bar.pack_start(deg_lbl, False, False, 0)
-        self.deskew_bar.pack_end(self.deskew_cancel_btn, False, False, 0)
-        self.deskew_bar.pack_end(self.deskew_apply_btn, False, False, 0)
+        hint = gtk.Label(
+            label=_("Drag the blue handles to rotate, then Apply.\n"
+                    "Apply keeps the rotation in memory so you can crop."))
+        hint.set_xalign(0.0)
+        hint.set_line_wrap(True)
+
+        box.pack_start(self.deskew_angle_label, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        box.pack_start(hint, False, False, 0)
+
+        self.deskew_cancel_btn = dialog.add_button(_("_Cancel"), gtk.ResponseType.CANCEL)
+        self.deskew_apply_btn = dialog.add_button(_("_Apply"), gtk.ResponseType.APPLY)
+        dialog.set_default_response(gtk.ResponseType.APPLY)
 
         self.deskew_auto_btn.connect('toggled', self.on_deskew_auto_toggled)
         self.deskew_manual_btn.connect('toggled', self.on_deskew_manual_toggled)
         self.deskew_angle_spin.connect('value-changed', self.on_deskew_spin_changed)
-        self.deskew_apply_btn.connect('clicked', lambda *a: self.apply_deskew())
-        self.deskew_cancel_btn.connect('clicked', lambda *a: self.set_deskew_mode(False))
+        dialog.connect('response', self._on_deskew_dialog_response)
 
-        self.deskew_bar.hide()
-        if vbox is None:
-            return
-        vbox.pack_start(self.deskew_bar, False, False, 0)
-        if toolbar is not None:
-            try:
-                tb_idx = list(vbox.get_children()).index(toolbar)
-                vbox.reorder_child(self.deskew_bar, tb_idx + 1)
-            except ValueError:
-                pass
+        self.deskew_dialog = dialog
+        return dialog
+
+    def _deskew_update_angle_label(self, angle):
+        lbl = getattr(self, 'deskew_angle_label', None)
+        if lbl is not None:
+            lbl.set_markup(
+                _("<b>Rotation:</b> %.2f°") % float(angle))
+
+    def _on_deskew_dialog_response(self, dialog, response):
+        if response == gtk.ResponseType.APPLY:
+            self.apply_deskew_in_memory()
+        elif response in (
+                gtk.ResponseType.CANCEL, gtk.ResponseType.DELETE_EVENT,
+                gtk.ResponseType.CLOSE):
+            self.set_deskew_mode(False)
+
+    def _on_deskew_dialog_delete(self, dialog, event):
+        self.set_deskew_mode(False)
+        return True
+
+    def _show_deskew_dialog(self):
+        dialog = self._ensure_deskew_dialog()
+        dialog.show_all()
+        dialog.present()
+
+    def _hide_deskew_dialog(self):
+        dialog = getattr(self, 'deskew_dialog', None)
+        if dialog is not None:
+            dialog.hide()
 
     def on_deskew_toggled(self, btn):
         self.set_deskew_mode(bool(btn.get_active()))
@@ -1006,8 +1065,7 @@ class App:
         if not active:
             drag.deskew_mode = False
             drag.deskew_angle = 0.0
-            if getattr(self, 'deskew_bar', None) is not None:
-                self.deskew_bar.hide()
+            self._hide_deskew_dialog()
             if btn is not None and btn.get_active():
                 btn.handler_block_by_func(self.on_deskew_toggled)
                 try:
@@ -1033,12 +1091,12 @@ class App:
         if split_btn is not None and split_btn.get_active():
             split_btn.set_active(False)
 
+        self._ensure_deskew_dialog()
         drag.deskew_mode = True
         drag.deskew_auto = True
-        if getattr(self, 'deskew_bar', None) is not None:
-            self.deskew_bar.show_all()
-            self.deskew_bar.show()
+        self._show_deskew_dialog()
         self._deskew_set_auto_ui()
+        self._deskew_sync_spin(0.0)
         self.log(_("Detecting skew…"))
         # Auto-detect on a background thread so the UI stays responsive.
         src = getattr(drag, 'copy_of_original', None) or drag.image
@@ -1061,6 +1119,8 @@ class App:
         return False
 
     def _deskew_set_auto_ui(self):
+        if self.deskew_auto_btn is None:
+            return
         self._deskew_ui_guard = True
         try:
             self.deskew_auto_btn.set_active(True)
@@ -1071,6 +1131,8 @@ class App:
             self._deskew_ui_guard = False
 
     def _deskew_set_manual_ui(self):
+        if self.deskew_manual_btn is None:
+            return
         self._deskew_ui_guard = True
         try:
             self.deskew_auto_btn.set_active(False)
@@ -1110,38 +1172,103 @@ class App:
             return
         self.drag.deskew_auto = False
         self._deskew_set_manual_ui()
-        self.drag.set_deskew_angle(spin.get_value())
+        angle = spin.get_value()
+        self.drag.set_deskew_angle(angle)
+        self._deskew_update_angle_label(angle)
 
     def _deskew_sync_spin(self, angle):
         spin = getattr(self, 'deskew_angle_spin', None)
         if spin is None:
+            self._deskew_update_angle_label(angle)
             return
         self._deskew_ui_guard = True
         try:
             spin.set_value(float(angle))
         finally:
             self._deskew_ui_guard = False
+        self._deskew_update_angle_label(angle)
 
     def apply_deskew(self, *_args):
+        """Toolbar/dialog Apply: keep rotation in memory (do not overwrite file)."""
+        self.apply_deskew_in_memory()
+
+    def apply_deskew_in_memory(self):
+        """Bake the preview angle into the working image; return True on success."""
         drag = self.drag
         if not getattr(drag, 'deskew_mode', False):
-            return
-        idx = getattr(self, 'current_idx', -1)
-        if idx < 0 or idx >= len(self.names):
+            return False
+        if not hasattr(drag, 'copy_of_original') or drag.copy_of_original is None:
             self.set_deskew_mode(False)
-            return
+            return False
         angle = float(drag.deskew_angle)
-        path = self.names[idx]
         if abs(angle) < 1e-4:
             self.log(_("Angle is 0° — nothing to apply"))
-            self.set_deskew_mode(False)
-            return
-        self.log(_("Applying deskew %.2f°…") % angle)
-        err = apply_deskew_to_file(path, angle)
+            self._leave_deskew_mode_keep_image()
+            return True
+
+        self.log(_("Applying deskew %.2f° in memory…") % angle)
+        try:
+            src = drag.copy_of_original
+            rotated = rotate_image(src, angle, expand=True)
+            # Keep format metadata for later save decisions.
+            if getattr(src, 'format', None):
+                rotated.format = src.format
+            if getattr(src, 'info', None):
+                rotated.info = dict(src.info)
+        except Exception as detail:
+            self.show_error(str(detail), title=_("Deskew error"))
+            return False
+
+        saved_rotation = getattr(drag, '_rotation', 1) or 1
+        pct = getattr(drag, 'zoom_percent', None)
+        if pct is None:
+            pct = zoom_percent_from_scale(getattr(drag, 'scale', 1) or 1)
+
+        drag.copy_of_original = rotated
+        self.working_image = rotated
+        self.memory_image_dirty = True
+
+        drag.w, drag.h = rotated.size
+        try:
+            drag.round_x, drag.round_y = image_round(rotated)
+        except Exception:
+            drag.round_x, drag.round_y = 1, 1
+
+        # Rebuild display thumbnail (same approach as zoom()).
+        fit_pct = fit_zoom_percent(drag.w, drag.h, max_w, max_h)
+        pct = min(100, max(fit_pct, min(100, int(pct))))
+        scale = scale_from_zoom_percent(pct)
+        thumbnail = rotated.copy()
+        thumbnail.thumbnail(thumbnail_size_for_zoom(drag.w, drag.h, pct))
+        drag._keep_history_on_set_image = True
+        try:
+            drag.image = thumbnail
+            drag.rotation = 1
+            if saved_rotation in (3, 6, 8):
+                while drag.rotation != saved_rotation:
+                    drag.rotate_ccw()
+            drag.scale = scale
+            drag.zoom_percent = pct
+            drag.fit_zoom_percent = fit_pct
+            drag.fit_scale = scale_from_zoom_percent(fit_pct)
+            drag.split_customized = False
+            drag.set_crop(0, 0, drag.w, drag.h)
+            drag._reset_split_points()
+        finally:
+            drag._keep_history_on_set_image = False
+
+        drag.clear_history()
+        self._leave_deskew_mode_keep_image()
+        self.update_zoom_buttons()
+        self.log(_("Deskew applied in memory (%.2f°) — crop when ready") % angle)
+        return True
+
+    def _leave_deskew_mode_keep_image(self):
+        """Exit deskew UI without discarding the (possibly updated) image."""
+        drag = self.drag
         drag.deskew_mode = False
         drag.deskew_angle = 0.0
-        if getattr(self, 'deskew_bar', None) is not None:
-            self.deskew_bar.hide()
+        self._hide_deskew_dialog()
         btn = self['toolbutton_deskew']
         if btn is not None and btn.get_active():
             btn.handler_block_by_func(self.on_deskew_toggled)
@@ -1149,12 +1276,7 @@ class App:
                 btn.set_active(False)
             finally:
                 btn.handler_unblock_by_func(self.on_deskew_toggled)
-        if err:
-            self.show_error(err, title=_("Deskew error"))
-            drag.render()
-            return
-        self.log(_("Deskew applied (%.2f°)") % angle)
-        drag.request_jump(idx)
+        drag.render()
 
     def setup_file_list(self):
         """Right-hand list of opened files with crop/split status icons."""
@@ -2617,6 +2739,10 @@ class App:
             try:
                 image = Image.open(image_name)
                 drag.copy_of_original = image.copy()   # Needed by zoom()
+                self.working_image = image
+                self.memory_image_dirty = False
+                if getattr(drag, 'deskew_mode', False):
+                    self.set_deskew_mode(False)
                 drag.round_x, drag.round_y = image_round(image)
                 drag.w, drag.h = image.size
                 prev_scale = getattr(drag, 'scale', None)
@@ -2731,9 +2857,10 @@ class App:
                         % (os.path.basename(target), detail),
                         title=_("Save error"))
                     continue
+                save_image = self.working_image if self.working_image is not None else image
                 self.queue_crop_save(
                     CropRequest(
-                        image=image,
+                        image=save_image,
                         image_name=image_name,
                         corners=corners,
                         rotation=drag.rotation,
@@ -2742,6 +2869,7 @@ class App:
                         split_points=split_points,
                         split_fill=split_fill,
                         split_fill_color=split_fill_color,
+                        save_from_memory=bool(self.memory_image_dirty),
                     ),
                     idx,
                 )
