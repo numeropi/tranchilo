@@ -121,13 +121,24 @@ prerequisites are met for your system and the "flavor" of Tranchilo you want to 
 For the GTK version, you may skip the TK dependencies. But make sure `jpegtran`, `exiftool`
 and `convert` are installed.
 
+Optional Python deps (Pillow, PyGObject, and deskew extras) are listed in
+`requirements.txt`. On Debian/Ubuntu, prefer the apt packages from **Prerequisites**
+above; use pip only for Deskew Auto or for a venv:
+
+    $ pip install -r requirements.txt
+
 Then do this on command line after cloning this repo:
 
-    $ sudo bash ./install.sh -p /usr -P /usr/bin/python
+    $ sudo bash ./install.sh -p /usr -P /usr/bin/python3
 
-Where the _-p_ flag tells install.sh to install to /usr instead of your home dir. And
-flag _-P_ points to your python binary, which you can find via _$ type python_. You may
-set the optional -f flag to switch between _tk_ and _gtk_ (the default) flavor of the app.
+Where the _-p_ flag installs under the given prefix (`/usr/bin`, site-packages,
+`/usr/share`). Flag _-P_ selects the Python used to resolve site-packages (must
+be Python 3). You may set `-f gtk` or `-f tk` to force a flavor; by default the
+script picks GTK3 (PyGObject) when available, otherwise tkinter.
+
+For a user-local install without sudo:
+
+    $ bash ./install.sh -u -P /usr/bin/python3
 
 ## Development status
 

@@ -1,10 +1,23 @@
 #!/bin/sh
+# Installation script for Tranchilo / cropgui
+# Copyright (C) 2009 Jeff Epler <jepler@unpythonic.net>
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 2 of the License, or
+# (at your option) any later version.
+
 PYTHON=python3
-BINDIR=$HOME/bin; LIBDIR=$HOME/lib/python SHAREDIR=$HOME/share
+PREFIX=
+TARGET=
+FLAVOR=
+USER_INSTALL=0
 
 default_flavor () {
-    if ! $PYTHON -c 'import gtk' >/dev/null 2>&1 \
-                && $PYTHON -c 'import tkinter' > /dev/null 2>&1; then
+    # Prefer GTK3 via PyGObject (import gtk is legacy PyGTK 2).
+    if $PYTHON -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk' \
+            >/dev/null 2>&1; then
+        echo gtk
+    elif $PYTHON -c 'import tkinter' >/dev/null 2>&1; then
         echo tk
     else
         echo gtk
@@ -12,56 +25,77 @@ default_flavor () {
 }
 
 site_packages () {
-    $PYTHON -c 'import distutils.sysconfig; print(distutils.sysconfig.get_python_lib())'
+    # Prefer distutils when present (Debian/Ubuntu -> dist-packages).
+    # Fall back to sysconfig for Python 3.12+ where distutils was removed.
+    $PYTHON -c '
+import sys
+try:
+    from distutils.sysconfig import get_python_lib
+    print(get_python_lib())
+except Exception:
+    import sysconfig
+    print(sysconfig.get_path("purelib"))
+'
 }
 
 usage () {
     cat <<EOF
 Usage: ./install.sh [-f tk|gtk] [-u|-p PREFIX] [-P PYTHON] [-t TARGET]
-    -f: choose the flavor to install
-    -u: install to $HOME
-    -p: install to $PREFIX
-    -P: Python executable to use
+    -f: choose the flavor to install (default: auto-detect GTK3, else tk)
+    -u: install to \$HOME (bin, lib/python, share)
+    -p: install under PREFIX (e.g. /usr -> PREFIX/bin, site-packages, share)
+    -P: Python executable to use (default: python3)
     -t: install inside TARGET (for package building)
 EOF
-    exit
+    exit 1
 }
 
 while getopts "f:ut:p:P:" opt
 do
     case "$opt" in
     f) FLAVOR=$OPTARG ;;
-    u) BINDIR=$HOME/bin; LIBDIR=$HOME/lib/python; SHAREDIR=$HOME/share ;;
+    u) USER_INSTALL=1 ;;
     t) TARGET=$OPTARG ;;
     P) PYTHON=$OPTARG ;;
-    p) FPYTHON=`which $PYTHON`;
-       BINDIR=`dirname $FPYTHON`;
-       SHAREDIR=`dirname $BINDIR`/share;
-       LIBDIR=`site_packages $PYTHON` ;;
+    p) PREFIX=$OPTARG ;;
     *) usage ;;
     esac
 done
 
 if [ -z "$FLAVOR" ]; then FLAVOR=`default_flavor`; fi
 
-mkdir -p $TARGET$BINDIR $TARGET$LIBDIR $TARGET$SHAREDIR/applications \
-    $TARGET$SHAREDIR/pixmaps
+if [ "$USER_INSTALL" -eq 1 ]; then
+    BINDIR=$HOME/bin
+    LIBDIR=$HOME/lib/python
+    SHAREDIR=$HOME/share
+elif [ -n "$PREFIX" ]; then
+    BINDIR=$PREFIX/bin
+    SHAREDIR=$PREFIX/share
+    LIBDIR=`site_packages`
+else
+    BINDIR=$HOME/bin
+    LIBDIR=$HOME/lib/python
+    SHAREDIR=$HOME/share
+fi
 
-install --mode=644 cropgui.desktop $TARGET$SHAREDIR/applications
-install --mode=644 cropgui.png $TARGET$SHAREDIR/pixmaps
+mkdir -p "$TARGET$BINDIR" "$TARGET$LIBDIR" \
+    "$TARGET$SHAREDIR/applications" "$TARGET$SHAREDIR/pixmaps" || exit 1
+
+install --mode=644 cropgui.desktop "$TARGET$SHAREDIR/applications"
+install --mode=644 cropgui.png "$TARGET$SHAREDIR/pixmaps"
 
 case $FLAVOR in
 gtk)
     echo "Installing gtk version of cropgui"
-    install --mode=755 cropgtk.py $TARGET$BINDIR/cropgui && \
+    install --mode=755 cropgtk.py "$TARGET$BINDIR/cropgui" && \
     install --mode=644 cropgui_common.py filechooser.py cropgui.glade \
         stock-rotate-90-16.png stock-rotate-270-16.png \
-        $TARGET$LIBDIR
+        "$TARGET$LIBDIR"
 ;;
 tk)
     echo "Installing tkinter version of cropgui"
-    install --mode=755 cropgui.py $TARGET$BINDIR/cropgui && \
-    install --mode=644 log.py cropgui_common.py $TARGET$LIBDIR
+    install --mode=755 cropgui.py "$TARGET$BINDIR/cropgui" && \
+    install --mode=644 log.py cropgui_common.py "$TARGET$LIBDIR"
 ;;
 *)
     echo "Unknown flavor $FLAVOR"
@@ -71,7 +105,7 @@ esac
 
 if [ $? -ne 0 ]; then exit $?; fi
 
-chmod +x $TARGET$BINDIR/cropgui
+chmod +x "$TARGET$BINDIR/cropgui"
 
 if [ -z "$TARGET" ] && ! (cd /tmp; $PYTHON -c 'import cropgui_common') > /dev/null 2>&1; then
     echo "*** Failed to import cropgui_common.py"
@@ -79,21 +113,4 @@ if [ -z "$TARGET" ] && ! (cd /tmp; $PYTHON -c 'import cropgui_common') > /dev/nu
     exit 1
 fi
 
-echo "Installed cropgui $FLAVOR"
-
-#    installation script for cropgui, a graphical front-end for lossless jpeg
-#    cropping
-#    Copyright (C) 2009 Jeff Epler <jepler@unpythonic.net>
-#    This program is free software; you can redistribute it and/or modify
-#    it under the terms of the GNU General Public License as published by
-#    the Free Software Foundation; either version 2 of the License, or
-#    (at your option) any later version.
-#
-#    This program is distributed in the hope that it will be useful,
-#    but WITHOUT ANY WARRANTY; without even the implied warranty of
-#    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-#    GNU General Public License for more details.
-#
-#    You should have received a copy of the GNU General Public License
-#    along with this program; if not, write to the Free Software
-#    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+echo "Installed cropgui $FLAVOR -> $BINDIR/cropgui (modules: $LIBDIR)"
