@@ -301,6 +301,67 @@ def ncpus():
 ncpus = ncpus()
 
 
+_cpu_times_prev = None
+
+
+def _read_cpu_times():
+    """Return (idle, total) jiffies from /proc/stat, or None."""
+    try:
+        with open("/proc/stat", "r") as f:
+            parts = f.readline().split()
+        # cpu user nice system idle iowait irq softirq steal ...
+        vals = [int(x) for x in parts[1:8]]
+        idle = vals[3] + vals[4]
+        total = sum(vals)
+        return idle, total
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def system_cpu_percent():
+    """Approximate system-wide CPU usage percent (0–100).
+
+    Needs two samples; the first call after reset returns 0.0.
+    """
+    global _cpu_times_prev
+    cur = _read_cpu_times()
+    if cur is None:
+        return 0.0
+    if _cpu_times_prev is None:
+        _cpu_times_prev = cur
+        return 0.0
+    idle0, total0 = _cpu_times_prev
+    idle1, total1 = cur
+    _cpu_times_prev = cur
+    d_total = total1 - total0
+    if d_total <= 0:
+        return 0.0
+    d_idle = idle1 - idle0
+    used = 100.0 * (1.0 - (float(d_idle) / float(d_total)))
+    return max(0.0, min(100.0, used))
+
+
+def system_ram_percent():
+    """System RAM used percent from MemAvailable/MemTotal (0–100)."""
+    total = None
+    available = None
+    try:
+        with open("/proc/meminfo", "r") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    total = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    available = int(line.split()[1])
+                if total is not None and available is not None:
+                    break
+    except (OSError, ValueError, IndexError):
+        return 0.0
+    if not total or available is None:
+        return 0.0
+    used = 100.0 * (1.0 - (float(available) / float(total)))
+    return max(0.0, min(100.0, used))
+
+
 CropRequest = namedtuple(
     "CropRequest",
     ["image", "image_name", "corners", "rotation", "target", "split",
