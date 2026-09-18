@@ -1379,6 +1379,104 @@ class App:
             GLib.timeout_add(
                 delay, lambda i=idx: self.refresh_file_list_status(i))
 
+    def _show_save_progress_dialog(self, target, do_split=False):
+        """Modal pulsing progress dialog while crop/split is written."""
+        short = os.path.basename(target)
+        if do_split:
+            title = _("Saving split…")
+            text = _("Creating split files…\n%s") % short
+            bar_text = _("Splitting…")
+        else:
+            title = _("Saving crop…")
+            text = _("Creating cropped file…\n%s") % short
+            bar_text = _("Cropping…")
+
+        dialog = gtk.Dialog(
+            title=title,
+            transient_for=self['window1'],
+            modal=True,
+            destroy_with_parent=True,
+        )
+        dialog.set_deletable(False)
+        dialog.set_resizable(False)
+        dialog.set_default_size(360, -1)
+
+        content = dialog.get_content_area()
+        content.set_margin_start(16)
+        content.set_margin_end(16)
+        content.set_margin_top(12)
+        content.set_margin_bottom(16)
+        content.set_spacing(10)
+
+        label = gtk.Label(label=text)
+        label.set_line_wrap(True)
+        label.set_xalign(0.0)
+        content.pack_start(label, False, False, 0)
+
+        bar = gtk.ProgressBar()
+        bar.set_show_text(True)
+        bar.set_text(bar_text)
+        bar.pulse()
+        content.pack_start(bar, False, False, 0)
+
+        dialog.show_all()
+
+        def _pulse():
+            if not dialog.get_realized():
+                return False
+            bar.pulse()
+            return True
+
+        dialog._pulse_id = GLib.timeout_add(100, _pulse)
+        dialog._progress = bar
+        return dialog
+
+    def _close_save_progress_dialog(self, dialog):
+        pulse_id = getattr(dialog, '_pulse_id', None)
+        if pulse_id is not None:
+            try:
+                GLib.source_remove(pulse_id)
+            except Exception:
+                pass
+            dialog._pulse_id = None
+        dialog.destroy()
+
+    def save_crop_with_progress(self, request, list_idx):
+        """Queue a crop/split, show a modal progress dialog, wait until done.
+
+        Refreshes the Files list icon for list_idx when the worker finishes
+        (important for large TIFFs that take longer than the old 3s poll).
+        Returns True if the save reported success.
+        """
+        state = {'done': False, 'ok': False, 'loop': None}
+        dialog = self._show_save_progress_dialog(
+            request.target, do_split=bool(request.split))
+
+        def on_done(ok):
+            def finish():
+                state['ok'] = bool(ok)
+                state['done'] = True
+                self.refresh_file_list_status(list_idx)
+                self._close_save_progress_dialog(dialog)
+                loop = state.get('loop')
+                if loop is not None and loop.is_running():
+                    loop.quit()
+                return False
+            GLib.idle_add(finish)
+
+        self.task.add(request._replace(on_done=on_done))
+
+        loop = GLib.MainLoop()
+        state['loop'] = loop
+        # If the worker finished before we started the nested loop, skip it.
+        if not state['done']:
+            loop.run()
+        elif dialog.get_realized():
+            self._close_save_progress_dialog(dialog)
+            self.refresh_file_list_status(list_idx)
+
+        return state['ok']
+
     def on_file_list_selection_changed(self, selection):
         if self._file_list_updating:
             return
@@ -2301,7 +2399,6 @@ class App:
 
     def run(self):
         drag = self.drag
-        task = self.task
         prev_name = None
         cropped_any_image = False
         self.names = list(self.files) if self.files else []
@@ -2482,19 +2579,26 @@ class App:
                         % (os.path.basename(target), detail),
                         title=_("Save error"))
                     continue
-                task.add(CropRequest(
-                    image=image,
-                    image_name=image_name,
-                    corners=corners,
-                    rotation=drag.rotation,
-                    target=target,
-                    split=do_split,
-                    split_points=split_points,
-                    split_fill=split_fill,
-                    split_fill_color=split_fill_color,
-                ))
-                cropped_any_image = True
-                self.schedule_file_list_status_refresh(idx)
+                ok = self.save_crop_with_progress(
+                    CropRequest(
+                        image=image,
+                        image_name=image_name,
+                        corners=corners,
+                        rotation=drag.rotation,
+                        target=target,
+                        split=do_split,
+                        split_points=split_points,
+                        split_fill=split_fill,
+                        split_fill_color=split_fill_color,
+                    ),
+                    idx,
+                )
+                if ok:
+                    cropped_any_image = True
+                else:
+                    # Stay on this image after a failed save.
+                    v = 2
+                    continue
             if v == -1: break # user closed app
             if v == 7:
                 jump = self.pending_jump

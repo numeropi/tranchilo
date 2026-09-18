@@ -304,8 +304,8 @@ ncpus = ncpus()
 CropRequest = namedtuple(
     "CropRequest",
     ["image", "image_name", "corners", "rotation", "target", "split",
-     "split_points", "split_fill", "split_fill_color"],
-    defaults=(False, DEFAULT_SPLIT_POINTS, True, "#ffffff"),
+     "split_points", "split_fill", "split_fill_color", "on_done"],
+    defaults=(False, DEFAULT_SPLIT_POINTS, True, "#ffffff", None),
 )
 
 
@@ -544,6 +544,7 @@ class CropTask(object):
             shortname = os.path.basename(target)
             self.log.progress(_("Cropping to %s") % shortname)
             started_write = False
+            ok = False
 
             try:
                 needed = estimate_save_bytes(
@@ -609,10 +610,18 @@ class CropTask(object):
                         split_fill_color=task.split_fill_color)
                 else:
                     self.log.log(_("Cropped to %s") % shortname)
+                ok = True
             except (OSError, IOError, ValueError) as detail:
                 if started_write:
                     self._cleanup_failed_outputs(target, do_split=bool(task.split))
                 self._report_save_error(shortname, detail)
+            finally:
+                on_done = task.on_done
+                if on_done is not None:
+                    try:
+                        on_done(ok)
+                    except Exception:
+                        pass
 
     def _split_polygon_side(self, cropped, polygon, fill_rgb, empty=False):
         """Return one side of a split as a rectangular image.
