@@ -144,8 +144,11 @@ For a user-local install without sudo:
 
 Tranchilo is maintained by [@kapis](https://codeberg.org/kapis) as a feature fork of
 the original [cropgui](https://codeberg.org/jepler/cropgui) by @jepler.
+
+The project was forked to be useful for [Bitarkivo.org](https://bitarkivo.org), which is a digitalized repository of Esperanto magazines.
+
 Please open issues and pull requests on the Tranchilo repository:
-[codeberg.org/kapis/cropgui](https://codeberg.org/kapis/cropgui).
+[codeberg.org/kapis/tranchilo](https://codeberg.org/kapis/tranchilo).
 
 ## License
 

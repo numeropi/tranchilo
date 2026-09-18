@@ -597,6 +597,9 @@ class DragManager(DragManagerBase):
 
         details = g['table1']
         details_row = getattr(g, 'details_row', None)
+        show_chrome = True
+        if hasattr(g, 'statusbar_visible'):
+            show_chrome = g.statusbar_visible()
 
         if self.image is None:
             pixbuf = GdkPixbuf.Pixbuf.new_from_data('\0\0\0',
@@ -631,10 +634,16 @@ class DragManager(DragManagerBase):
             g['pos_width'].set_text('%d' % (rr-ll))
             g['pos_height'].set_text('%d' % (bb-tt))
             g['pos_ratio'].set_text(self.describe_ratio())
-            if details is not None:
-                details.show()
-            if details_row is not None:
-                details_row.show()
+            if show_chrome:
+                if details is not None:
+                    details.show()
+                if details_row is not None:
+                    details_row.show()
+            else:
+                if details is not None:
+                    details.hide()
+                if details_row is not None:
+                    details_row.hide()
             if hasattr(g, 'update_split_fill_bar'):
                 g.update_split_fill_bar()
 
@@ -849,13 +858,40 @@ class App:
         self._apply_statusbar_visibility(show)
 
     def _apply_statusbar_visibility(self, show):
+        """Show/hide status bar and the crop details row above it."""
         status = self['statusbar1']
-        if status is None:
+        details_row = getattr(self, 'details_row', None)
+        details = self['table1']
+        if status is not None:
+            if show:
+                status.show()
+            else:
+                status.hide()
+        if not show:
+            if details_row is not None:
+                details_row.hide()
+            if details is not None:
+                details.hide()
             return
-        if show:
-            status.show()
+        # Re-show details only when an image is loaded (same as do_render).
+        drag = getattr(self, 'drag', None)
+        has_image = drag is not None and getattr(drag, 'image', None) is not None
+        if has_image:
+            if details is not None:
+                details.show()
+            if details_row is not None:
+                details_row.show()
+            if hasattr(self, 'update_split_fill_bar'):
+                self.update_split_fill_bar()
         else:
-            status.hide()
+            if details is not None:
+                details.hide()
+            if details_row is not None:
+                details_row.hide()
+
+    def statusbar_visible(self):
+        """True when View → Show status bar is enabled."""
+        return bool(self.settings.get("show_statusbar", True))
 
     def setup_batch_progress(self):
         """Progress bar above the status bar for non-blocking batch jobs."""
@@ -1871,6 +1907,12 @@ class App:
         """Show fill options left of details when split has intermediate vertices."""
         bar = getattr(self, 'split_fill_bar', None)
         if bar is None:
+            return
+        if not self.statusbar_visible():
+            bar.hide()
+            details_row = getattr(self, 'details_row', None)
+            if details_row is not None:
+                details_row.hide()
             return
         drag = self.drag
         show = (
