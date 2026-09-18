@@ -1,6 +1,10 @@
-# cropgui
+<p align="center">
+  <img src="tranchilo.png" alt="Tranchilo logo" width="180">
+</p>
 
-**The development in github is old. We use [Codeberg](https://codeberg.org/jepler/cropgui) now.**
+# Tranchilo
+
+**Tranchilo** is a fork of [cropgui](https://codeberg.org/jepler/cropgui) with new features for working with large scan folders (crop & split, Files sidebar with status icons, deskew, batch rotate, zoom in 10% steps, and more). The upstream project remains [cropgui on Codeberg](https://codeberg.org/jepler/cropgui); this fork is developed as **Tranchilo**.
 
 A GTK (and Tk) GUI for **lossless JPEG cropping**, with optional **crop & split** for dividing an image along a custom line.
 
@@ -22,7 +26,7 @@ a Linux one. So I wrote one! It's pretty basic, but it gets the job done.
 Crop and split interface: yellow crop border, red split line with vertices
 (drag the line horizontally, click or use the context menu to add points):
 
-<img src="screenshots/split_interface.png" alt="CropGTK split interface" width="60%">
+<img src="screenshots/split_interface.png" alt="Tranchilo split interface" width="60%">
 
 After a split, two files are written (`*-A` and `*-B`). Non-vertical cuts can
 fill missing areas so each half stays rectangular:
@@ -39,7 +43,7 @@ forgotten:
 
 ## Usage
 
-To run cropgui, either list files on the commandline or select them from a file
+To run Tranchilo, either list files on the commandline or select them from a file
 browser (in the latter case, you're returned to the browser after cropping the
 selected file(s); hit 'cancel' to exit completely). The output filename is
 chosen automatically, and never overwrites the original (but it will silently
@@ -47,8 +51,8 @@ overwrite an earlier cropped version). For example, if the input is "moon.jpg"
 then the output is "moon-cropped.jpg". With **Split** enabled, the two
 halves are named like `moon-cropped-A.jpg` and `moon-cropped-B.jpg`.
 
-Images are automatically scaled by a power of 2 (e.g., 1/2, 1/4 or 1/8) in
-order to fit onscreen. While dragging, the cropped image boundary will snap
+Images are automatically scaled to fit onscreen in **10%** display-size steps
+(e.g. 100%, 90%, 80%, …). While dragging, the cropped image boundary will snap
 to a multiple of 8 or 16 pixels; this represents the limitation that the
 upper-left corner must be at a multiple of the iMCU blocks.
 
@@ -85,16 +89,16 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `.` / `>` | Rotate right |
 | `h` `j` `k` `l` | Nudge crop left / down / up / right |
 | `H` `J` `K` `L` | Resize crop edges |
-| `z` / `Ctrl++` | Zoom in |
-| `Z` / `Ctrl+-` | Zoom out |
-| `Ctrl` + mouse wheel | Zoom in / out |
+| `z` / `Ctrl++` | Zoom in (10%) |
+| `Z` / `Ctrl+-` | Zoom out (10%) |
+| `Ctrl` + mouse wheel | Zoom in / out (10%) |
 
 When more than one image is loaded, the window title shows
-`CropGTK - filename (current/total)`.
+`Tranchilo - filename (current/total)`.
 
 ## Prerequisites
 
-cropgui is written in Python and requires the following packages:
+Tranchilo is written in Python and requires the following packages:
 
  * Debian: python3, python3-pil, python3-pil.imagetk, libjpeg-turbo-progs
    (python-tkinter, python-imaging, python-imaging-tk, libjpeg-progs on older systems),
@@ -113,7 +117,7 @@ The specific external programs required are:
 ## Installation
 
 Although there are packages in the making, for a system-wide install, first make sure
-prerequisites are met for your system and the "flavor" of cropgui you want to install.
+prerequisites are met for your system and the "flavor" of Tranchilo you want to install.
 For the GTK version, you may skip the TK dependencies. But make sure `jpegtran`, `exiftool`
 and `convert` are installed.
 
@@ -127,11 +131,12 @@ set the optional -f flag to switch between _tk_ and _gtk_ (the default) flavor o
 
 ## Development status
 
-The original author (@jepler) is no longer actively developing this project.
-Maintenance continues on [@kapis](https://codeberg.org/kapis)'s fork:
+Tranchilo is maintained by [@kapis](https://codeberg.org/kapis) as a feature fork of
+the original [cropgui](https://codeberg.org/jepler/cropgui) by @jepler.
+Please open issues and pull requests on the Tranchilo repository:
 [codeberg.org/kapis/cropgui](https://codeberg.org/kapis/cropgui).
-Please open issues and pull requests there.
 
 ## License
 
-cropgui is available under the terms of the GNU GPL version 2 or later.
+Tranchilo is available under the terms of the GNU GPL version 2 or later
+(same license as upstream cropgui).
