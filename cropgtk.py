@@ -390,23 +390,28 @@ class DragManager(DragManagerBase):
         if loop is not None and loop.is_running():
             loop.quit()
 
-    # Zoom adjusts display scale in small steps (lower scale = larger image).
+    # Zoom adjusts display size in 10% steps (100%, 90%, … down to fit).
     # The image lives in a ScrolledWindow so zooming in adds scrollbars
     # instead of growing the window.
     def zoom(self, in_out):
         if self.image is None or not hasattr(self, 'copy_of_original'):
             return
+        pct = zoom_percent_from_scale(self.scale)
+        fit_pct = getattr(self, 'fit_zoom_percent', None)
+        if fit_pct is None:
+            fit_pct = zoom_percent_from_scale(
+                getattr(self, 'fit_scale', self.scale))
         if in_out == "in":
-            if self.scale <= 1:
+            if pct >= 100:
                 return
-            new_scale = self.scale - 1
+            new_pct = min(100, pct + ZOOM_PERCENT_STEP)
         else:
-            fit = getattr(self, 'fit_scale', None) or self.scale
-            new_scale = self.scale + 1
-            if new_scale > fit:
-                new_scale = fit
-            if new_scale == self.scale:
+            if pct <= fit_pct:
                 return
+            new_pct = max(fit_pct, pct - ZOOM_PERCENT_STEP)
+        if new_pct == pct:
+            return
+        new_scale = scale_from_zoom_percent(new_pct)
 
         # These values get reset below; save and restore them explicitly.
         t, l, r, b = self.top, self.left, self.right, self.bottom
@@ -419,7 +424,7 @@ class DragManager(DragManagerBase):
         # Must reset .w and .h since those may have been "rotated".
         self.w, self.h = image.size
         thumbnail = image.copy()
-        thumbnail.thumbnail((max(1, self.w // new_scale), max(1, self.h // new_scale)))
+        thumbnail.thumbnail(thumbnail_size_for_zoom(self.w, self.h, new_pct))
         self._keep_history_on_set_image = True
         try:
             self.image = thumbnail
@@ -428,6 +433,7 @@ class DragManager(DragManagerBase):
                 while self.rotation != saved_rotation:
                     self.rotate_ccw()
             self.scale = new_scale
+            self.zoom_percent = new_pct
             # Avoid remapping split against the temporary full-image crop.
             self.split_customized = False
             self.set_crop(t, l, r, b)
@@ -2187,10 +2193,15 @@ class App:
         menu_zoom_in = self['menuitem_zoom_in']
         menu_zoom_out = self['menuitem_zoom_out']
         has_image = drag.image is not None
-        scale = getattr(drag, 'scale', 1) or 1
-        fit = getattr(drag, 'fit_scale', scale) or scale
-        can_zoom_in = has_image and scale > 1
-        can_zoom_out = has_image and scale < fit
+        pct = getattr(drag, 'zoom_percent', None)
+        if pct is None:
+            pct = zoom_percent_from_scale(getattr(drag, 'scale', 1) or 1)
+        fit = getattr(drag, 'fit_zoom_percent', None)
+        if fit is None:
+            fit = zoom_percent_from_scale(
+                getattr(drag, 'fit_scale', pct) or pct)
+        can_zoom_in = has_image and pct < 100
+        can_zoom_out = has_image and pct > fit
         if zoom_in is not None:
             zoom_in.set_sensitive(can_zoom_in)
         if zoom_out is not None:
@@ -2541,15 +2552,16 @@ class App:
                 drag.round_x, drag.round_y = image_round(image)
                 drag.w, drag.h = image.size
                 prev_scale = getattr(drag, 'scale', None)
-                fit_scale = 1
-                fit_scale = max(fit_scale, nextPowerOf2((drag.w-1)/(max_w+1)))
-                fit_scale = max(fit_scale, nextPowerOf2((drag.h-1)/(max_h+1)))
+                fit_pct = fit_zoom_percent(drag.w, drag.h, max_w, max_h)
+                fit_scale = scale_from_zoom_percent(fit_pct)
                 if prev_scale is not None:
-                    scale = max(1, min(int(prev_scale), fit_scale))
+                    prev_pct = zoom_percent_from_scale(prev_scale)
+                    pct = min(100, max(fit_pct, prev_pct))
                 else:
-                    scale = fit_scale
+                    pct = fit_pct
+                scale = scale_from_zoom_percent(pct)
                 thumbnail = image.copy()
-                thumbnail.thumbnail((drag.w//scale, drag.h//scale))
+                thumbnail.thumbnail(thumbnail_size_for_zoom(drag.w, drag.h, pct))
             except (IOError,) as detail:
                 m = gtk.MessageDialog(
                     transient_for=self['window1'],
@@ -2578,6 +2590,8 @@ class App:
             drag.set_crop_baseline()
             drag.clear_history()
             drag.fit_scale = fit_scale
+            drag.fit_zoom_percent = fit_pct
+            drag.zoom_percent = pct
             drag.scale = scale
             self.update_zoom_buttons()
             self.update_history_menu()

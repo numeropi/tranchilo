@@ -77,6 +77,55 @@ def nextPowerOf2(n):
     # Otherwise it's the binary number with a 1 followed by bit_length zeros
     return 1 << ceiln.bit_length()
 
+
+ZOOM_PERCENT_STEP = 10
+
+
+def zoom_percent_from_scale(scale):
+    """Nearest 10% display size for a downscale factor (1.0 = 100%)."""
+    try:
+        s = float(scale)
+    except (TypeError, ValueError):
+        s = 1.0
+    if s <= 0:
+        s = 1.0
+    pct = int(round((100.0 / s) / ZOOM_PERCENT_STEP) * ZOOM_PERCENT_STEP)
+    return max(ZOOM_PERCENT_STEP, min(100, pct))
+
+
+def scale_from_zoom_percent(percent):
+    """Downscale factor for a display size percent (100 → 1.0)."""
+    pct = max(ZOOM_PERCENT_STEP, min(100, int(percent)))
+    return 100.0 / float(pct)
+
+
+def fit_zoom_percent(image_w, image_h, max_w, max_h):
+    """Largest 10% step that fits the image inside max_w x max_h."""
+    if image_w <= 0 or image_h <= 0:
+        return 100
+    pct = min(
+        100.0,
+        100.0 * float(max_w) / float(image_w),
+        100.0 * float(max_h) / float(image_h),
+    )
+    fit = max(ZOOM_PERCENT_STEP, int(pct // ZOOM_PERCENT_STEP) * ZOOM_PERCENT_STEP)
+    while fit > ZOOM_PERCENT_STEP:
+        tw = image_w * fit / 100.0
+        th = image_h * fit / 100.0
+        if tw <= max_w + 1 and th <= max_h + 1:
+            break
+        fit -= ZOOM_PERCENT_STEP
+    return fit
+
+
+def thumbnail_size_for_zoom(image_w, image_h, percent):
+    """Pixel size of the display thumbnail at the given zoom percent."""
+    pct = max(ZOOM_PERCENT_STEP, min(100, int(percent)))
+    return (
+        max(1, int(image_w * pct / 100.0)),
+        max(1, int(image_h * pct / 100.0)),
+    )
+
 def get_cropspec(image, corners, rotation):
     t, l, r, b = corners
     w = r - l
@@ -1335,7 +1384,7 @@ class DragManagerBase(object):
 
     def get_screencorners(self):
         t, l, r, b = self.get_corners()
-        s = max(int(self.scale), 1)
+        s = max(float(self.scale), 1e-9)
         t, l, r, b = int(t / s), int(l / s), int(r / s), int(b / s)
         if self.image is not None:
             iw, ih = self.image.size
@@ -1784,8 +1833,8 @@ class DragManagerBase(object):
             if (abs(screen_dx) > self._split_click_slop
                     or abs(screen_dy) > self._split_click_slop):
                 self.split_moved = True
-            dx = screen_dx * int(self.scale)
-            dy = screen_dy * int(self.scale)
+            dx = screen_dx * float(self.scale)
+            dy = screen_dy * float(self.scale)
             delta_x = dx / width
             delta_y = dy / height
             if self.split_drag_all and self.split_points0 is not None:
@@ -1812,8 +1861,8 @@ class DragManagerBase(object):
             self.render()
             return
 
-        dx = (x - self.x0) * int(self.scale)
-        dy = (y - self.y0) * int(self.scale)
+        dx = (x - self.x0) * float(self.scale)
+        dy = (y - self.y0) * float(self.scale)
         if self.fixed_ratio:
             ratio = (self.r0-self.l0) * 1. / (self.b0 - self.t0)
             if self.state in (DRAG_TR, DRAG_BL): ratio = -ratio
