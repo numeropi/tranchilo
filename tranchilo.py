@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-#    cropgui, a graphical front-end for lossless jpeg cropping
+#    Tranchilo (fork of cropgui), a graphical front-end for lossless jpeg cropping
 #    Copyright (C) 2009 Jeff Epler <jepler@unpythonic.net>
 #    This program is free software; you can redistribute it and/or modify
 #    it under the terms of the GNU General Public License as published by
@@ -41,8 +41,8 @@ import time
 import traceback
 import webbrowser
 
-APP_NAME = "CropGTK"
-APP_FORGE_URL = "https://codeberg.org/jepler/cropgui"
+APP_NAME = "Tranchilo"
+APP_FORGE_URL = "https://codeberg.org/kapis/tranchilo"
 APP_AUTHORS = [
     "Jeff Epler (jepler@unpythonic.net)",
 ]
@@ -704,7 +704,7 @@ class App:
         self.names = list(files) if files else []
         self.current_idx = -1
         self.update_recents_menu()
-        self['window1'].set_title(_("CropGTK"))
+        self['window1'].set_title(_("Tranchilo"))
         self['window1'].maximize()
         for path in self.files:
             add_recent(self.settings, path)
@@ -904,7 +904,7 @@ class App:
         self._crop_saving = {}
         self._crop_pies = {}
         self._crop_monitor_id = None
-        self._title_base = _("CropGTK")
+        self._title_base = _("Tranchilo")
         self._title_resource_suffix = ""
         self.batch_progress = gtk.ProgressBar()
         self.batch_progress.set_show_text(True)
@@ -2192,7 +2192,7 @@ class App:
         self.drag.image = None
         prev = self.current_idx
         self.current_idx = -1
-        self._title_base = _("CropGTK")
+        self._title_base = _("Tranchilo")
         self._apply_window_title()
         self.log(_("Open a file to start cropping"))
         self.update_nav_buttons(0, 0)
@@ -2203,14 +2203,14 @@ class App:
         base = os.path.basename(image_name)
         if total > 1:
             self._title_base = _(
-                "CropGTK - %s (%d/%d)") % (base, index + 1, total)
+                "Tranchilo - %s (%d/%d)") % (base, index + 1, total)
         else:
-            self._title_base = _("CropGTK - %s") % base
+            self._title_base = _("Tranchilo - %s") % base
         self._apply_window_title()
 
     def _apply_window_title(self):
         """Set the window title, appending CPU/Memory while saves are pending."""
-        base = getattr(self, '_title_base', None) or _("CropGTK")
+        base = getattr(self, '_title_base', None) or _("Tranchilo")
         suffix = getattr(self, '_title_resource_suffix', "") or ""
         w = self['window1']
         if w is None:
@@ -2285,7 +2285,7 @@ class App:
         except (OSError, subprocess.CalledProcessError):
             pass
         try:
-            ts = os.path.getmtime(os.path.join(app_dir, 'cropgtk.py'))
+            ts = os.path.getmtime(os.path.abspath(__file__))
             return datetime.date.fromtimestamp(ts).isoformat()
         except OSError:
             return "unknown"

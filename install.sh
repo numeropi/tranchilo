@@ -81,21 +81,25 @@ fi
 mkdir -p "$TARGET$BINDIR" "$TARGET$LIBDIR" \
     "$TARGET$SHAREDIR/applications" "$TARGET$SHAREDIR/pixmaps" || exit 1
 
-install --mode=644 cropgui.desktop "$TARGET$SHAREDIR/applications"
-install --mode=644 cropgui.png "$TARGET$SHAREDIR/pixmaps"
+install --mode=644 tranchilo.desktop "$TARGET$SHAREDIR/applications"
+install --mode=644 cropgui.png "$TARGET$SHAREDIR/pixmaps/tranchilo.png"
+# Keep legacy icon name for older .desktop files / docs.
+install --mode=644 cropgui.png "$TARGET$SHAREDIR/pixmaps/cropgui.png"
 
 case $FLAVOR in
 gtk)
-    echo "Installing gtk version of cropgui"
-    install --mode=755 cropgtk.py "$TARGET$BINDIR/cropgui" && \
+    echo "Installing gtk version of Tranchilo"
+    install --mode=755 tranchilo.py "$TARGET$BINDIR/tranchilo" && \
     install --mode=644 cropgui_common.py filechooser.py cropgui.glade \
         stock-rotate-90-16.png stock-rotate-270-16.png \
         "$TARGET$LIBDIR"
+    APP_BIN=tranchilo
 ;;
 tk)
     echo "Installing tkinter version of cropgui"
     install --mode=755 cropgui.py "$TARGET$BINDIR/cropgui" && \
     install --mode=644 log.py cropgui_common.py "$TARGET$LIBDIR"
+    APP_BIN=cropgui
 ;;
 *)
     echo "Unknown flavor $FLAVOR"
@@ -105,7 +109,7 @@ esac
 
 if [ $? -ne 0 ]; then exit $?; fi
 
-chmod +x "$TARGET$BINDIR/cropgui"
+chmod +x "$TARGET$BINDIR/$APP_BIN"
 
 if [ -z "$TARGET" ] && ! (cd /tmp; $PYTHON -c 'import cropgui_common') > /dev/null 2>&1; then
     echo "*** Failed to import cropgui_common.py"
@@ -113,4 +117,4 @@ if [ -z "$TARGET" ] && ! (cd /tmp; $PYTHON -c 'import cropgui_common') > /dev/nu
     exit 1
 fi
 
-echo "Installed cropgui $FLAVOR -> $BINDIR/cropgui (modules: $LIBDIR)"
+echo "Installed $APP_BIN ($FLAVOR) -> $BINDIR/$APP_BIN (modules: $LIBDIR)"

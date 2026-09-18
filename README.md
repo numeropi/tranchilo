@@ -140,6 +140,12 @@ For a user-local install without sudo:
 
     $ bash ./install.sh -u -P /usr/bin/python3
 
+The GTK install places the `tranchilo` command on your PATH (modules stay
+importable via site-packages / `~/lib/python`). To run from the repo without
+installing:
+
+    $ ./tranchilo.py
+
 ## Development status
 
 Tranchilo is maintained by [@kapis](https://codeberg.org/kapis) as a feature fork of
