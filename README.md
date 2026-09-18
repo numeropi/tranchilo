@@ -4,7 +4,7 @@
 
 # Tranchilo
 
-**Tranchilo** is a fork of [cropgui](https://codeberg.org/jepler/cropgui) with new features for working with large scan folders (crop & split, Files sidebar with status icons, deskew, batch rotate, zoom in 10% steps, and more). The upstream project remains [cropgui on Codeberg](https://codeberg.org/jepler/cropgui); this fork is developed as **Tranchilo**.
+**Tranchilo** is a fork of [cropgui](https://codeberg.org/jepler/cropgui) with new features for working with large scan folders (crop & split, Files sidebar with status icons, deskew, batch rotate, zoom in 5% steps, and more). The upstream project remains [cropgui on Codeberg](https://codeberg.org/jepler/cropgui); this fork is developed as **Tranchilo**.
 
 A GTK (and Tk) GUI for **lossless JPEG cropping**, with optional **crop & split** for dividing an image along a custom line.
 
@@ -51,8 +51,8 @@ overwrite an earlier cropped version). For example, if the input is "moon.jpg"
 then the output is "moon-cropped.jpg". With **Split** enabled, the two
 halves are named like `moon-cropped-A.jpg` and `moon-cropped-B.jpg`.
 
-Images are automatically scaled to fit onscreen in **10%** display-size steps
-(e.g. 100%, 90%, 80%, …). While dragging, the cropped image boundary will snap
+Images are automatically scaled to fit onscreen in **5%** display-size steps
+(e.g. 100%, 95%, 90%, …). While dragging, the cropped image boundary will snap
 to a multiple of 8 or 16 pixels; this represents the limitation that the
 upper-left corner must be at a multiple of the iMCU blocks.
 
@@ -89,9 +89,9 @@ upper-left corner must be at a multiple of the iMCU blocks.
 | `.` / `>` | Rotate right |
 | `h` `j` `k` `l` | Nudge crop left / down / up / right |
 | `H` `J` `K` `L` | Resize crop edges |
-| `z` / `Ctrl++` | Zoom in (10%) |
-| `Z` / `Ctrl+-` | Zoom out (10%) |
-| `Ctrl` + mouse wheel | Zoom in / out (10%) |
+| `z` / `Ctrl++` | Zoom in (5%) |
+| `Z` / `Ctrl+-` | Zoom out (5%) |
+| `Ctrl` + mouse wheel | Zoom in / out (5%) |
 
 When more than one image is loaded, the window title shows
 `Tranchilo - filename (current/total)`.

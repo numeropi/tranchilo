@@ -82,16 +82,16 @@ mkdir -p "$TARGET$BINDIR" "$TARGET$LIBDIR" \
     "$TARGET$SHAREDIR/applications" "$TARGET$SHAREDIR/pixmaps" || exit 1
 
 install --mode=644 tranchilo.desktop "$TARGET$SHAREDIR/applications"
-install --mode=644 cropgui.png "$TARGET$SHAREDIR/pixmaps/tranchilo.png"
-# Keep legacy icon name for older .desktop files / docs.
-install --mode=644 cropgui.png "$TARGET$SHAREDIR/pixmaps/cropgui.png"
+install --mode=644 tranchilo.png "$TARGET$SHAREDIR/pixmaps/tranchilo.png"
+# Keep legacy icon name for older docs / leftover cropgui references.
+install --mode=644 tranchilo.png "$TARGET$SHAREDIR/pixmaps/cropgui.png"
 
 case $FLAVOR in
 gtk)
     echo "Installing gtk version of Tranchilo"
     install --mode=755 tranchilo.py "$TARGET$BINDIR/tranchilo" && \
     install --mode=644 cropgui_common.py filechooser.py cropgui.glade \
-        stock-rotate-90-16.png stock-rotate-270-16.png \
+        tranchilo.png stock-rotate-90-16.png stock-rotate-270-16.png \
         "$TARGET$LIBDIR"
     APP_BIN=tranchilo
 ;;

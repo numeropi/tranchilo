@@ -43,6 +43,7 @@ import webbrowser
 
 APP_NAME = "Tranchilo"
 APP_FORGE_URL = "https://codeberg.org/kapis/tranchilo"
+APP_LOGO_NAME = "tranchilo.png"
 APP_AUTHORS = [
     "Jeff Epler (jepler@unpythonic.net)",
 ]
@@ -57,6 +58,17 @@ APP_CONTRIBUTORS = [
     "Jing Wang",
     "and others — see git history",
 ]
+
+def app_logo_path():
+    """Resolve Tranchilo logo (repo root or installed module dir)."""
+    candidates = [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), APP_LOGO_NAME),
+        os.path.join(os.path.dirname(cropgui_common.__file__), APP_LOGO_NAME),
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
 
 # otherwise, on hardy the user is shown spurious "[application] closed
 # unexpectedly" messages but denied the ability to actually "report [the]
@@ -390,7 +402,7 @@ class DragManager(DragManagerBase):
         if loop is not None and loop.is_running():
             loop.quit()
 
-    # Zoom adjusts display size in 10% steps (100%, 90%, … down to fit).
+    # Zoom adjusts display size in 5% steps (100%, 95%, … down to fit).
     # The image lives in a ScrolledWindow so zooming in adds scrollbars
     # instead of growing the window.
     def zoom(self, in_out):
@@ -705,12 +717,27 @@ class App:
         self.current_idx = -1
         self.update_recents_menu()
         self['window1'].set_title(_("Tranchilo"))
+        self.apply_app_icon()
         self['window1'].maximize()
         for path in self.files:
             add_recent(self.settings, path)
         if self.files:
             self.update_recents_menu()
         self.update_file_list()
+
+    def apply_app_icon(self):
+        """Set window / taskbar icon from the Tranchilo logo."""
+        logo = app_logo_path()
+        if not logo:
+            return
+        try:
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file(logo)
+        except Exception:
+            return
+        w = self['window1']
+        if w is not None:
+            w.set_icon(pixbuf)
+        gtk.Window.set_default_icon(pixbuf)
 
     def __getitem__(self, name):
         return self.builder.get_object(name)
@@ -2303,9 +2330,8 @@ class App:
         dialog.set_authors(APP_AUTHORS)
         dialog.add_credit_section(_("Contributors"), APP_CONTRIBUTORS)
         dialog.set_license_type(gtk.License.GPL_2_0)
-        logo = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "cropgui.png")
-        if os.path.isfile(logo):
+        logo = app_logo_path()
+        if logo:
             dialog.set_logo(GdkPixbuf.Pixbuf.new_from_file(logo))
         dialog.run()
         dialog.destroy()

@@ -78,11 +78,11 @@ def nextPowerOf2(n):
     return 1 << ceiln.bit_length()
 
 
-ZOOM_PERCENT_STEP = 10
+ZOOM_PERCENT_STEP = 5
 
 
 def zoom_percent_from_scale(scale):
-    """Nearest 10% display size for a downscale factor (1.0 = 100%)."""
+    """Nearest 5% display size for a downscale factor (1.0 = 100%)."""
     try:
         s = float(scale)
     except (TypeError, ValueError):
@@ -100,7 +100,7 @@ def scale_from_zoom_percent(percent):
 
 
 def fit_zoom_percent(image_w, image_h, max_w, max_h):
-    """Largest 10% step that fits the image inside max_w x max_h."""
+    """Largest 5% step that fits the image inside max_w x max_h."""
     if image_w <= 0 or image_h <= 0:
         return 100
     pct = min(
