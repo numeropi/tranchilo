@@ -186,8 +186,7 @@ DEFAULT_SETTINGS = {
     "compress": "preserve",
     "split_fill_color": "#ffffff",
     "split_fill_missing": True,
-    "crop_box_color": "#ffe678",
-    "split_line_color": "#ff0000",
+    "guide_color": "#ffe678",
     "ask_resume_last": True,
     "show_toolbar": True,
     "show_statusbar": True,
@@ -266,16 +265,16 @@ def load_settings():
             elif cp.has_option("cropgui", "split_ask_fill"):
                 # Older builds stored "ask"; treat as fill-enabled default.
                 settings["split_fill_missing"] = True
-            crop_box = cp.get(
-                "cropgui", "crop_box_color",
-                fallback=settings["crop_box_color"])
-            settings["crop_box_color"] = format_hex_color(
-                *parse_hex_color(crop_box))
-            split_line = cp.get(
-                "cropgui", "split_line_color",
-                fallback=settings["split_line_color"])
-            settings["split_line_color"] = format_hex_color(
-                *parse_hex_color(split_line))
+            guide = None
+            if cp.has_option("cropgui", "guide_color"):
+                guide = cp.get("cropgui", "guide_color")
+            elif cp.has_option("cropgui", "crop_box_color"):
+                guide = cp.get("cropgui", "crop_box_color")
+            elif cp.has_option("cropgui", "split_line_color"):
+                guide = cp.get("cropgui", "split_line_color")
+            if guide is not None:
+                settings["guide_color"] = format_hex_color(
+                    *parse_hex_color(guide))
             if cp.has_option("cropgui", "ask_resume_last"):
                 settings["ask_resume_last"] = cp.getboolean(
                     "cropgui", "ask_resume_last",
@@ -314,12 +313,9 @@ def save_settings(settings):
                 "split_fill_color", DEFAULT_SETTINGS["split_fill_color"]))),
         "split_fill_missing": "true" if settings.get(
             "split_fill_missing", True) else "false",
-        "crop_box_color": format_hex_color(
+        "guide_color": format_hex_color(
             *parse_hex_color(settings.get(
-                "crop_box_color", DEFAULT_SETTINGS["crop_box_color"]))),
-        "split_line_color": format_hex_color(
-            *parse_hex_color(settings.get(
-                "split_line_color", DEFAULT_SETTINGS["split_line_color"]))),
+                "guide_color", DEFAULT_SETTINGS["guide_color"]))),
         "ask_resume_last": "true" if settings.get(
             "ask_resume_last", True) else "false",
         "show_toolbar": "true" if settings.get(
@@ -1575,13 +1571,14 @@ class DragManagerBase(object):
     image = property(get_image, set_image, None,
                 "change the target of this DragManager")
 
-    def _guide_rgb(self, key, default_hex):
-        """Resolve an overlay guide colour from App settings when available."""
+    def _guide_rgb(self):
+        """Resolve crop/split overlay colour from App settings when available."""
         g = getattr(self, 'g', None)
         settings = getattr(g, 'settings', None) if g is not None else None
+        default = DEFAULT_SETTINGS["guide_color"]
         if settings is not None:
-            return parse_hex_color(settings.get(key, default_hex))
-        return parse_hex_color(default_hex)
+            return parse_hex_color(settings.get("guide_color", default))
+        return parse_hex_color(default)
 
     def rendered(self):
         if self.image is None: return None
@@ -1612,12 +1609,18 @@ class DragManagerBase(object):
             draw.line([r-dx, t, r-dx, b], fill=0)
             image = Image.composite(image, self.xor, mask)
 
+        # Draw coloured guides in RGB so grayscale sources still show the
+        # Settings colour (L-mode line fills were a near-white gray).
+        need_guides = self.show_handles or self.split_mode
+        if need_guides and image.mode not in ('RGB', 'RGBA'):
+            image = image.convert('RGB')
+
+        if self.show_handles:
             # Outer crop border. Keep the stroke fully inside the image
             # (and on the inner side of the exclusive crop edges).
             draw = ImageDraw.Draw(image)
-            rgb = self._guide_rgb(
-                "crop_box_color", DEFAULT_SETTINGS["crop_box_color"])
-            color = {'RGB': rgb, 'RGBA': rgb + (255,)}.get(image.mode, 220)
+            rgb = self._guide_rgb()
+            color = color_for_image_mode(rgb, image.mode)
             stroke = 2
             half = stroke // 2
             iw, ih = image.size
@@ -1641,9 +1644,8 @@ class DragManagerBase(object):
             if active:
                 rgb = (0, 200, 0)
             else:
-                rgb = self._guide_rgb(
-                    "split_line_color", DEFAULT_SETTINGS["split_line_color"])
-            color = {'RGB': rgb, 'RGBA': rgb + (255,)}.get(image.mode, 255)
+                rgb = self._guide_rgb()
+            color = color_for_image_mode(rgb, image.mode)
             width = 3 if active else 2
             if len(points) >= 2:
                 draw.line(points, fill=color, width=width)
