@@ -2556,6 +2556,37 @@ class App:
         split_hint.get_style_context().add_class("dim-label")
         box.pack_start(split_hint, False, False, 0)
 
+        guide_sep = gtk.Separator(orientation=gtk.Orientation.HORIZONTAL)
+        box.pack_start(guide_sep, False, False, 4)
+
+        crop_color_box = gtk.Box(
+            orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        crop_color_label = gtk.Label(label=_("Crop box color:"))
+        crop_color_label.set_xalign(0)
+        crop_color_btn = gtk.ColorButton()
+        crop_rgba = gdk.RGBA()
+        crop_rgba.parse(self.settings.get(
+            "crop_box_color", DEFAULT_SETTINGS["crop_box_color"]))
+        crop_color_btn.set_rgba(crop_rgba)
+        crop_color_btn.set_title(_("Crop box color"))
+        crop_color_box.pack_start(crop_color_label, False, False, 0)
+        crop_color_box.pack_start(crop_color_btn, False, False, 0)
+        box.pack_start(crop_color_box, False, False, 0)
+
+        split_line_box = gtk.Box(
+            orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        split_line_label = gtk.Label(label=_("Split line color:"))
+        split_line_label.set_xalign(0)
+        split_line_btn = gtk.ColorButton()
+        split_line_rgba = gdk.RGBA()
+        split_line_rgba.parse(self.settings.get(
+            "split_line_color", DEFAULT_SETTINGS["split_line_color"]))
+        split_line_btn.set_rgba(split_line_rgba)
+        split_line_btn.set_title(_("Split line color"))
+        split_line_box.pack_start(split_line_label, False, False, 0)
+        split_line_box.pack_start(split_line_btn, False, False, 0)
+        box.pack_start(split_line_box, False, False, 0)
+
         dialog.show_all()
         on_fill_check_toggled(fill_check)
         response = dialog.run()
@@ -2572,11 +2603,25 @@ class App:
                 round(rgba.green * 255),
                 round(rgba.blue * 255),
             )
+            crop_rgba = crop_color_btn.get_rgba()
+            self.settings["crop_box_color"] = format_hex_color(
+                round(crop_rgba.red * 255),
+                round(crop_rgba.green * 255),
+                round(crop_rgba.blue * 255),
+            )
+            split_line_rgba = split_line_btn.get_rgba()
+            self.settings["split_line_color"] = format_hex_color(
+                round(split_line_rgba.red * 255),
+                round(split_line_rgba.green * 255),
+                round(split_line_rgba.blue * 255),
+            )
             self.crop_subdir = self.settings["crop_subdir"]
             self.task.compress_mode = self.settings["compress"]
             save_settings(self.settings)
             self.update_split_fill_bar()
             self.refresh_file_list_status()
+            if getattr(self, 'drag', None) is not None and self.drag.image is not None:
+                self.drag.render()
             self.log(_("Settings saved"))
         dialog.destroy()
 
