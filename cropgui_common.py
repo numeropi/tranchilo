@@ -2094,13 +2094,22 @@ def image_rotation(i):
 
 
 def image_round(i):
-    """Return (horizontal block size, vertical block size)"""
-    if i.format == "JPEG" or i.format == "MPO":
-        x = max(xsamp for _id, xsamp, ysamp, _qtable in i.layer)
-        y = max(ysamp for _id, xsamp, ysamp, _qtable in i.layer)
-        return x * 8, y * 8
-    else:
-        return 1, 1
+    """Return (horizontal block size, vertical block size).
+
+    JPEG MCU size comes from Pillow's decoder ``layer`` metadata. In-memory
+    edits (deskew, etc.) may keep format='JPEG' without ``layer`` — treat
+    those like non-JPEG and use 1×1 so crop handles stay free.
+    """
+    if getattr(i, "format", None) in ("JPEG", "MPO") and hasattr(i, "layer"):
+        try:
+            layers = i.layer
+            if layers:
+                x = max(xsamp for _id, xsamp, ysamp, _qtable in layers)
+                y = max(ysamp for _id, xsamp, ysamp, _qtable in layers)
+                return x * 8, y * 8
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return 1, 1
 
 
 def detect_skew_angle(image, limit=15.0, coarse=0.5, fine=0.05):

@@ -280,7 +280,14 @@ class DragManager(DragManagerBase):
     def idle_motion(self, x, y):
         i = self.g['image1']
         box = self.g['eventbox1']
-        if not i or self.image is None:
+        if not i:
+            return
+        win = i.get_window() if hasattr(i, 'get_window') else None
+        if self.image is None:
+            # Clear the busy/watch cursor when no image is shown (e.g. after
+            # finishing the last Files item).
+            if win is not None:
+                win.set_cursor(None)
             return
         if self.picking_fill_color:
             rgb = self.sample_image_color(x, y)
@@ -300,7 +307,6 @@ class DragManager(DragManagerBase):
         else:
             what = self.classify(x, y)
             cursor = self.cursor_map.get(what, None)
-        win = i.get_window() if hasattr(i, 'get_window') else None
         if win is not None:
             win.set_cursor(cursor)
 
@@ -482,6 +488,10 @@ class DragManager(DragManagerBase):
     def key(self, w, e):
         ctrl = bool(e.state & gdk.ModifierType.CONTROL_MASK)
         shift = bool(e.state & gdk.ModifierType.SHIFT_MASK)
+        # Ctrl+A: select all rows in the Files list (batch deskew / rotate).
+        if ctrl and e.keyval in (gdk.KEY_a, gdk.KEY_A):
+            if hasattr(self.g, 'select_all_files') and self.g.select_all_files():
+                return True
         if self.image is None:
             if e.keyval == gdk.KEY_Escape: self.escape()
             elif ctrl and e.keyval in (gdk.KEY_q, gdk.KEY_Q):
@@ -725,6 +735,8 @@ class App:
         self.current_idx = -1
         self.working_image = None
         self.memory_image_dirty = False
+        # Per-file deskew (and similar) kept until Crop: abspath -> PIL Image.
+        self.memory_edits = {}
         self.update_recents_menu()
         self['window1'].set_title(_("Tranchilo"))
         self.apply_app_icon()
@@ -780,7 +792,10 @@ class App:
             ('toolbutton4', _("Rotate right (.)")),
             ('toolbutton_zoom_in', _("Zoom in (z / Ctrl++)")),
             ('toolbutton_zoom_out', _("Zoom out (Z / Ctrl+-)")),
-            ('toolbutton_deskew', _("Deskew: straighten scanned pages")),
+            ('toolbutton_deskew',
+             _("Deskew current page (dialog).\n"
+               "With several Files selected: auto-deskew all in memory "
+               "(no confirmation; Crop to save)")),
         )
         for name, text in tips:
             btn = self[name]
@@ -1061,6 +1076,17 @@ class App:
             dialog.hide()
 
     def on_deskew_toggled(self, btn):
+        if btn.get_active():
+            indices = self.get_file_list_selected_indices()
+            if len(indices) > 1:
+                # Multi-select: auto-deskew in memory; do not open the dialog.
+                btn.handler_block_by_func(self.on_deskew_toggled)
+                try:
+                    btn.set_active(False)
+                finally:
+                    btn.handler_unblock_by_func(self.on_deskew_toggled)
+                self._start_batch_deskew(indices)
+                return
         self.set_deskew_mode(bool(btn.get_active()))
 
     def set_deskew_mode(self, active):
@@ -1113,6 +1139,171 @@ class App:
             GLib.idle_add(self._on_deskew_detected, angle)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _memory_edit_key(self, path):
+        return os.path.abspath(path) if path else None
+
+    def store_memory_edit(self, path, image):
+        """Keep a per-file in-memory image until Crop saves it."""
+        key = self._memory_edit_key(path)
+        if not key or image is None:
+            return
+        self.memory_edits[key] = image
+
+    def clear_memory_edit(self, path):
+        key = self._memory_edit_key(path)
+        if key:
+            self.memory_edits.pop(key, None)
+
+    def get_memory_edit(self, path):
+        key = self._memory_edit_key(path)
+        if not key:
+            return None
+        return self.memory_edits.get(key)
+
+    def _copy_pil_with_meta(self, src):
+        """Copy a PIL image and preserve format/info used by later saves."""
+        out = src.copy()
+        if getattr(src, 'format', None):
+            out.format = src.format
+        if getattr(src, 'info', None):
+            out.info = dict(src.info)
+        return out
+
+    def _start_batch_deskew(self, indices):
+        """Auto-deskew selected files into memory (no confirmation, no disk write)."""
+        if getattr(self, '_batch_busy', False):
+            self.log(_("A batch operation is already running"))
+            return
+        if not indices:
+            return
+        items = [
+            (i, self.names[i]) for i in indices if 0 <= i < len(self.names)]
+        n = len(items)
+        if n < 2:
+            return
+        current = getattr(self, 'current_idx', -1)
+        reload_current = current in {i for i, _ in items}
+
+        self._batch_busy = True
+        if not getattr(self, '_crop_pies', None):
+            self._crop_pies = {}
+        self._deskew_progress = {i for i, _ in items}
+        for idx, _path in items:
+            self._crop_pies[idx] = self._progress_pie_pixbuf(0.05)
+            self._file_list_row_changed(idx)
+
+        bar = getattr(self, 'batch_progress', None)
+        if bar is not None:
+            bar.set_fraction(0.0)
+            bar.set_text(_("Deskewing 0/%d…") % n)
+            bar.show()
+        self.log(_("Auto-deskewing %d pages in memory…") % n)
+
+        def worker():
+            errors = []
+            applied = 0
+            skipped = 0
+            for i, (idx, path) in enumerate(items):
+                GLib.idle_add(self._on_batch_deskew_item_start, idx)
+                err = None
+                angle = 0.0
+                rotated = None
+                try:
+                    img = Image.open(path)
+                    src = self._copy_pil_with_meta(img)
+                    try:
+                        img.close()
+                    except Exception:
+                        pass
+                    angle = float(detect_skew_angle(src))
+                    if abs(angle) >= 1e-4:
+                        rotated = rotate_image(src, angle, expand=True)
+                        if getattr(src, 'format', None):
+                            rotated.format = src.format
+                        if getattr(src, 'info', None):
+                            rotated.info = dict(src.info)
+                except Exception as detail:
+                    err = str(detail)
+                if err:
+                    errors.append("%s: %s" % (os.path.basename(path), err))
+                elif rotated is None or abs(float(angle)) < 1e-4:
+                    skipped += 1
+                else:
+                    applied += 1
+                done = i + 1
+                GLib.idle_add(
+                    self._on_batch_deskew_item_done,
+                    idx, path, rotated, angle, err, done, n)
+            GLib.idle_add(
+                self._on_batch_deskew_done, errors, applied, skipped, n,
+                reload_current)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_batch_deskew_item_start(self, idx):
+        """Mark this Files row as the one currently deskewing."""
+        if not getattr(self, '_crop_pies', None):
+            self._crop_pies = {}
+        self._crop_pies[idx] = self._progress_pie_pixbuf(0.4)
+        self._file_list_row_changed(idx)
+        return False
+
+    def _on_batch_deskew_item_done(self, idx, path, rotated, angle, err, done, n):
+        """Apply one deskew result and fill that row's progress pie to done."""
+        if err:
+            pass
+        elif rotated is None or abs(float(angle or 0.0)) < 1e-4:
+            self.clear_memory_edit(path)
+        else:
+            self.store_memory_edit(path, rotated)
+
+        if not getattr(self, '_crop_pies', None):
+            self._crop_pies = {}
+        self._crop_pies[idx] = self._progress_pie_pixbuf(1.0)
+        self._file_list_row_changed(idx)
+
+        # Drop the pie so the final status icon (memory deskew / empty) shows.
+        self._crop_pies.pop(idx, None)
+        prog = getattr(self, '_deskew_progress', None)
+        if prog is not None:
+            prog.discard(idx)
+        self.refresh_file_list_indices([idx])
+
+        bar = getattr(self, 'batch_progress', None)
+        if bar is not None:
+            bar.set_fraction(done / float(max(n, 1)))
+            bar.set_text(
+                _("Deskewing %d/%d: %s") % (done, n, os.path.basename(path)))
+        self.log(_("Deskewing %d/%d…") % (done, n))
+        return False
+
+    def _on_batch_deskew_done(self, errors, applied, skipped, n, reload_current):
+        self._batch_busy = False
+        # Clear any leftover pies from a cancelled/partial batch.
+        for idx in list(getattr(self, '_deskew_progress', set()) or []):
+            if getattr(self, '_crop_pies', None):
+                self._crop_pies.pop(idx, None)
+            self.refresh_file_list_indices([idx])
+        self._deskew_progress = set()
+
+        bar = getattr(self, 'batch_progress', None)
+        if bar is not None:
+            bar.hide()
+            bar.set_fraction(0.0)
+            bar.set_text("")
+
+        if errors:
+            self.show_error(
+                _("Some deskews failed:\n%s") % "\n".join(errors[:12]),
+                title=_("Deskew error"))
+        self.log(
+            _("Deskewed %d in memory, %d already straight (Crop to save)")
+            % (applied, skipped))
+
+        if reload_current and getattr(self, 'current_idx', -1) >= 0:
+            self.drag.request_jump(self.current_idx)
+        return False
 
     def _on_deskew_detected(self, angle):
         if not getattr(self.drag, 'deskew_mode', False):
@@ -1231,6 +1422,9 @@ class App:
         drag.copy_of_original = rotated
         self.working_image = rotated
         self.memory_image_dirty = True
+        if getattr(self, 'current_idx', -1) >= 0 and self.current_idx < len(self.names):
+            self.store_memory_edit(self.names[self.current_idx], rotated)
+            self.refresh_file_list_indices([self.current_idx])
 
         drag.w, drag.h = rotated.size
         try:
@@ -1314,11 +1508,13 @@ class App:
 
         tree.append_column(col_icon)
         tree.append_column(col_name)
+        tree.set_can_focus(True)
         sel = tree.get_selection()
         sel.set_mode(gtk.SelectionMode.MULTIPLE)
         tree.set_rubber_banding(True)
         sel.connect('changed', self.on_file_list_selection_changed)
         tree.connect('button-press-event', self.on_file_list_button_press)
+        tree.connect('key-press-event', self.on_file_list_key_press)
 
         self.file_list_title = gtk.Label(label=_("Files (0)"))
         self.file_list_title.set_xalign(0.0)
@@ -1385,11 +1581,13 @@ class App:
         # Leave ~240px for the Files sidebar on the right.
         paned.set_position(max(width - 240, width * 2 // 3))
 
-    def _status_icon_name(self, status):
+    def _status_icon_name(self, status, path=None):
         if status == "split":
             return "view-dual"
         if status == "crop":
             return "edit-cut"
+        if path and self.get_memory_edit(path) is not None:
+            return "object-rotate-right"
         return ""
 
     def _file_list_icon_cell_data(self, col, cell, model, it, *a):
@@ -1453,6 +1651,8 @@ class App:
             return _("%s — split output found (-A/-B)") % base
         if status == "crop":
             return _("%s — cropped output found") % base
+        if self.get_memory_edit(path) is not None:
+            return _("%s — deskewed in memory (Crop to save)") % base
         return base
 
     def _file_list_iter_for_index(self, idx):
@@ -1484,9 +1684,10 @@ class App:
             it = self._file_list_iter_for_index(idx)
             if it is None:
                 continue
-            status = crop_output_status(self.names[idx], crop_subdir)
-            self.file_store[it][0] = self._status_icon_name(status)
-            self.file_store[it][1] = os.path.basename(self.names[idx])
+            path = self.names[idx]
+            status = crop_output_status(path, crop_subdir)
+            self.file_store[it][0] = self._status_icon_name(status, path)
+            self.file_store[it][1] = os.path.basename(path)
         return False
 
     def rebuild_file_list(self, current_idx=None):
@@ -1502,7 +1703,7 @@ class App:
             select_path = None
             for i, path in enumerate(self.names):
                 status = crop_output_status(path, crop_subdir)
-                icon = self._status_icon_name(status)
+                icon = self._status_icon_name(status, path)
                 row = self.file_store.append(
                     (icon, os.path.basename(path), i))
                 if i == current_idx:
@@ -1563,6 +1764,8 @@ class App:
         path_name = self.names[idx]
         if idx in getattr(self, '_crop_saving', {}):
             tooltip.set_text(_("%s — saving crop/split…") % os.path.basename(path_name))
+        elif idx in getattr(self, '_deskew_progress', set()):
+            tooltip.set_text(_("%s — deskewing…") % os.path.basename(path_name))
         else:
             status = crop_output_status(path_name, bool(self.crop_subdir))
             tooltip.set_text(self._status_tooltip(path_name, status))
@@ -1728,6 +1931,32 @@ class App:
 
         self.task.add(request._replace(on_done=on_done))
 
+    def select_all_files(self):
+        """Select all rows in the Files list without jumping the current image."""
+        tree = getattr(self, 'file_tree', None)
+        if tree is None or self.file_store is None:
+            return False
+        if len(self.file_store) == 0:
+            return False
+        sel = tree.get_selection()
+        if sel is None:
+            return False
+        self._file_list_updating = True
+        try:
+            sel.select_all()
+        finally:
+            self._file_list_updating = False
+        tree.grab_focus()
+        self.log(_("Selected %d files") % len(self.file_store))
+        return True
+
+    def on_file_list_key_press(self, tree, event):
+        """Ctrl+A selects every Files row when the list has focus."""
+        ctrl = bool(event.state & gdk.ModifierType.CONTROL_MASK)
+        if not (ctrl and event.keyval in (gdk.KEY_a, gdk.KEY_A)):
+            return False
+        return self.select_all_files()
+
     def on_file_list_selection_changed(self, selection):
         if self._file_list_updating:
             return
@@ -1869,6 +2098,9 @@ class App:
         self.drag.request_jump(idx)
 
     def on_file_list_button_press(self, tree, event):
+        # Ensure Ctrl+A and other keys reach the list after clicking a row.
+        if event.type == gdk.EventType.BUTTON_PRESS:
+            tree.grab_focus()
         if event.type != gdk.EventType.BUTTON_PRESS or event.button != 3:
             return False
         hit = tree.get_path_at_pos(int(event.x), int(event.y))
@@ -2692,10 +2924,23 @@ class App:
     def set_busy(self, is_busy=True):
         self.drag.busy = is_busy
         i = self['image1']
-        if i:
-            pointer = get_pointer(i)
-            if pointer is not None:
-                self.drag.idle_motion(pointer.x, pointer.y)
+        if not i:
+            return
+        # Always refresh the cursor; when no image is loaded, idle_motion
+        # clears a leftover watch/busy cursor from the last crop.
+        pointer = get_pointer(i)
+        if pointer is not None:
+            self.drag.idle_motion(pointer.x, pointer.y)
+        elif self.drag.image is None:
+            win = i.get_window() if hasattr(i, 'get_window') else None
+            if win is not None:
+                win.set_cursor(None)
+
+    def play_cant_continue_sound(self):
+        """System bell: no next image after the last Files item."""
+        display = gdk.Display.get_default()
+        if display is not None:
+            display.beep()
 
     def run(self):
         drag = self.drag
@@ -2716,9 +2961,15 @@ class App:
                 self.show_idle()
                 self.set_busy(0)
                 v = self.drag.wait()
-                self.set_busy()
+                # Stay idle: do not leave the watch cursor spinning.
+                self.set_busy(0)
                 if v == -1:
                     break
+                if v in (0, 1, 2):
+                    # Crop / next / save-and-stay with nothing left to open.
+                    self.play_cant_continue_sound()
+                    self.log(_("No more files"))
+                    continue
                 if v == 4:
                     new_files = self.choose_files()
                     if new_files:
@@ -2766,10 +3017,17 @@ class App:
             self.sync_file_list_selection(idx, refresh_from_idx=prev_idx)
             self.set_busy()
             try:
-                image = Image.open(image_name)
-                drag.copy_of_original = image.copy()   # Needed by zoom()
-                self.working_image = image
-                self.memory_image_dirty = False
+                cached = self.get_memory_edit(image_name)
+                if cached is not None:
+                    image = self._copy_pil_with_meta(cached)
+                    drag.copy_of_original = image.copy()
+                    self.working_image = image
+                    self.memory_image_dirty = True
+                else:
+                    image = Image.open(image_name)
+                    drag.copy_of_original = image.copy()   # Needed by zoom()
+                    self.working_image = image
+                    self.memory_image_dirty = False
                 if getattr(drag, 'deskew_mode', False):
                     self.set_deskew_mode(False)
                 drag.round_x, drag.round_y = image_round(image)
@@ -2887,6 +3145,7 @@ class App:
                         title=_("Save error"))
                     continue
                 save_image = self.working_image if self.working_image is not None else image
+                was_last = idx >= len(self.names) - 1
                 self.queue_crop_save(
                     CropRequest(
                         image=save_image,
@@ -2902,7 +3161,15 @@ class App:
                     ),
                     idx,
                 )
+                # Crop consumes the in-memory deskew for this file.
+                self.clear_memory_edit(image_name)
+                self.memory_image_dirty = False
+                self.refresh_file_list_indices([idx])
                 cropped_any_image = True
+                if was_last and v == 1:
+                    # Applied the last Files item: nowhere further to go.
+                    self.play_cant_continue_sound()
+                    self.log(_("Last file — nothing more below"))
             if v == -1: break # user closed app
             if v == 7:
                 jump = self.pending_jump
@@ -2915,6 +3182,10 @@ class App:
                     idx -= 1
                 continue
             idx += 1
+            # Next/skip on the last item (no crop): same end-of-list cue.
+            if v == 0 and idx >= len(self.names):
+                self.play_cant_continue_sound()
+                self.log(_("No more files"))
 
         if cli_files and not cropped_any_image:
             raise SystemExit(1)
