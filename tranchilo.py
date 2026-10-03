@@ -739,6 +739,8 @@ class App:
         self.memory_image_dirty = False
         # Per-file deskew (and similar) kept until Crop: abspath -> PIL Image.
         self.memory_edits = {}
+        # Files dismissed with Next/Esc without cropping (shown red/bold in list).
+        self.skipped_paths = set()
         self.update_recents_menu()
         self['window1'].set_title(_("Tranchilo"))
         self.apply_app_icon()
@@ -1536,7 +1538,7 @@ class App:
 
         col_name = gtk.TreeViewColumn()
         col_name.pack_start(name_r, True)
-        col_name.add_attribute(name_r, 'text', 1)
+        col_name.set_cell_data_func(name_r, self._file_list_name_cell_data)
         col_name.set_expand(True)
 
         tree.append_column(col_icon)
@@ -1634,6 +1636,48 @@ class App:
             cell.set_property('pixbuf', None)
             cell.set_property('icon-name', model[it][0] or None)
 
+    def _file_list_name_cell_data(self, col, cell, model, it, *a):
+        """Render basename; skipped (no-crop) files are bold red."""
+        idx = model[it][2]
+        cell.set_property('text', model[it][1])
+        path = self.names[idx] if 0 <= idx < len(self.names) else None
+        skipped = bool(path and self.is_skipped(path))
+        cell.set_property(
+            'weight', Pango.Weight.BOLD if skipped else Pango.Weight.NORMAL)
+        cell.set_property('foreground-set', skipped)
+        if skipped:
+            cell.set_property('foreground', '#cc0000')
+
+    def is_skipped(self, path):
+        key = self._memory_edit_key(path)
+        return bool(key and key in getattr(self, 'skipped_paths', ()))
+
+    def mark_skipped(self, path, idx=None):
+        """Remember a file dismissed without cropping; refresh its Files row."""
+        key = self._memory_edit_key(path)
+        if not key:
+            return
+        self.skipped_paths.add(key)
+        if idx is None:
+            try:
+                idx = self.names.index(path)
+            except ValueError:
+                for i, name in enumerate(self.names):
+                    if self._memory_edit_key(name) == key:
+                        idx = i
+                        break
+        if idx is not None:
+            self._file_list_row_changed(idx)
+
+    def clear_skipped(self, path=None):
+        """Clear one skipped marker, or all when path is None."""
+        if path is None:
+            self.skipped_paths.clear()
+            return
+        key = self._memory_edit_key(path)
+        if key:
+            self.skipped_paths.discard(key)
+
     def _progress_pie_pixbuf(self, fraction, size=16):
         """Draw a filled circular pie (0–1) for the Files list status column."""
         fraction = max(0.0, min(1.0, float(fraction)))
@@ -1686,6 +1730,8 @@ class App:
             return _("%s — cropped output found") % base
         if self.get_memory_edit(path) is not None:
             return _("%s — deskewed in memory (Crop to save)") % base
+        if self.is_skipped(path):
+            return _("%s — skipped without crop") % base
         return base
 
     def _file_list_iter_for_index(self, idx):
@@ -2266,6 +2312,7 @@ class App:
             return
 
         was_current = (idx == getattr(self, 'current_idx', -1))
+        self.clear_skipped(path)
         del self.names[idx]
         self.log(_("Moved to trash: %s") % base)
 
@@ -3035,6 +3082,7 @@ class App:
                 if v == 5:
                     new_files = self.choose_directory()
                     if new_files:
+                        self.clear_skipped()
                         self.names = list(new_files)
                         idx = 0
                         self.update_file_list(idx)
@@ -3145,6 +3193,7 @@ class App:
                 if v == 5:             # open directory
                     new_files = self.choose_directory()
                     if new_files:
+                        self.clear_skipped()
                         self.names = list(new_files)
                         idx = 0
                         self.update_file_list(idx)
@@ -3164,6 +3213,7 @@ class App:
                     continue
                 if v == 0:
                     self.log("Skipped %s" % os.path.basename(image_name))
+                    self.mark_skipped(image_name, idx)
                     break              # user hit "next" / escape / right
                 if v == 2: # save but stick with this image
                     target = self.output_name(image_name,image_type,True,prev_name)
@@ -3209,6 +3259,7 @@ class App:
                 )
                 # Crop consumes the in-memory deskew for this file.
                 self.clear_memory_edit(image_name)
+                self.clear_skipped(image_name)
                 self.memory_image_dirty = False
                 self.refresh_file_list_indices([idx])
                 cropped_any_image = True
