@@ -2982,10 +2982,8 @@ class App:
                 if v == 5:
                     new_files = self.choose_directory()
                     if new_files:
-                        start = len(self.names)
-                        self.names.extend(new_files)
-                        idx = self.maybe_resume_after_last(
-                            self.names[start:], 0) + start
+                        self.names = list(new_files)
+                        idx = 0
                         self.update_file_list(idx)
                     continue
                 if v == 6:
@@ -3099,10 +3097,10 @@ class App:
                 if v == 5:             # open directory
                     new_files = self.choose_directory()
                     if new_files:
-                        self.names[idx + 1:idx + 1] = new_files
-                        self.set_image_title(image_name, idx, len(self.names))
-                        self.update_nav_buttons(idx, len(self.names))
+                        self.names = list(new_files)
+                        idx = 0
                         self.update_file_list(idx)
+                        break              # reload first file of new dir
                     v = 2
                     continue
                 if v == 6:             # open recent file/folder
