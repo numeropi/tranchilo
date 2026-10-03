@@ -78,11 +78,15 @@ def nextPowerOf2(n):
     return 1 << ceiln.bit_length()
 
 
-ZOOM_PERCENT_STEP = 5
+ZOOM_PERCENT_STEP = 2
+# Toolbar −/+ and shortcuts: ±2% of original size.
+ZOOM_UI_STEP = 2
+ZOOM_MIN_PERCENT = 10
+ZOOM_MAX_PERCENT = 400
 
 
 def zoom_percent_from_scale(scale):
-    """Nearest 5% display size for a downscale factor (1.0 = 100%)."""
+    """Nearest zoom step for a downscale factor (1.0 = 100%)."""
     try:
         s = float(scale)
     except (TypeError, ValueError):
@@ -90,26 +94,26 @@ def zoom_percent_from_scale(scale):
     if s <= 0:
         s = 1.0
     pct = int(round((100.0 / s) / ZOOM_PERCENT_STEP) * ZOOM_PERCENT_STEP)
-    return max(ZOOM_PERCENT_STEP, min(100, pct))
+    return max(ZOOM_MIN_PERCENT, min(ZOOM_MAX_PERCENT, pct))
 
 
 def scale_from_zoom_percent(percent):
-    """Downscale factor for a display size percent (100 → 1.0)."""
-    pct = max(ZOOM_PERCENT_STEP, min(100, int(percent)))
+    """Downscale factor for a display size percent (100 → 1.0, 200 → 0.5)."""
+    pct = max(ZOOM_MIN_PERCENT, min(ZOOM_MAX_PERCENT, int(percent)))
     return 100.0 / float(pct)
 
 
 def fit_zoom_percent(image_w, image_h, max_w, max_h):
-    """Largest 5% step that fits the image inside max_w x max_h."""
+    """Largest zoom step that fits the image inside max_w x max_h."""
     if image_w <= 0 or image_h <= 0:
         return 100
     pct = min(
-        100.0,
+        float(ZOOM_MAX_PERCENT),
         100.0 * float(max_w) / float(image_w),
         100.0 * float(max_h) / float(image_h),
     )
-    fit = max(ZOOM_PERCENT_STEP, int(pct // ZOOM_PERCENT_STEP) * ZOOM_PERCENT_STEP)
-    while fit > ZOOM_PERCENT_STEP:
+    fit = max(ZOOM_MIN_PERCENT, int(pct // ZOOM_PERCENT_STEP) * ZOOM_PERCENT_STEP)
+    while fit > ZOOM_MIN_PERCENT:
         tw = image_w * fit / 100.0
         th = image_h * fit / 100.0
         if tw <= max_w + 1 and th <= max_h + 1:
@@ -118,13 +122,53 @@ def fit_zoom_percent(image_w, image_h, max_w, max_h):
     return fit
 
 
+def fit_zoom_percent_to_height(image_w, image_h, max_h, max_w=None):
+    """Zoom so image height fills max_h (width may scroll horizontally).
+
+    Default open zoom: the full image height uses the visible viewport height.
+    May exceed 100% for short images. Snaps to ZOOM_UI_STEP.
+    """
+    if image_h <= 0 or max_h <= 0:
+        return 100
+    avail_h = float(max_h)
+    # If the width will overflow, a horizontal scrollbar reduces usable height.
+    if max_w is not None and max_w > 0:
+        raw = 100.0 * avail_h / float(image_h)
+        if image_w * raw / 100.0 > float(max_w) + 1:
+            avail_h = max(32.0, avail_h - 18.0)
+    pct = 100.0 * avail_h / float(image_h)
+    fit = int(round(pct / float(ZOOM_UI_STEP)) * ZOOM_UI_STEP)
+    fit = max(ZOOM_MIN_PERCENT, min(ZOOM_MAX_PERCENT, fit))
+    while fit > ZOOM_MIN_PERCENT:
+        if image_h * fit / 100.0 <= avail_h + 1:
+            break
+        fit -= ZOOM_UI_STEP
+    return fit
+
+
 def thumbnail_size_for_zoom(image_w, image_h, percent):
     """Pixel size of the display thumbnail at the given zoom percent."""
-    pct = max(ZOOM_PERCENT_STEP, min(100, int(percent)))
+    pct = max(ZOOM_MIN_PERCENT, min(ZOOM_MAX_PERCENT, int(percent)))
     return (
         max(1, int(image_w * pct / 100.0)),
         max(1, int(image_h * pct / 100.0)),
     )
+
+
+def make_zoom_thumbnail(image, percent):
+    """Build a display image at the given zoom percent (supports >100%)."""
+    size = thumbnail_size_for_zoom(image.size[0], image.size[1], percent)
+    if int(percent) >= 100:
+        if size == image.size:
+            return image.copy()
+        try:
+            resample = Image.Resampling.LANCZOS
+        except AttributeError:
+            resample = getattr(Image, "LANCZOS", Image.BICUBIC)
+        return image.resize(size, resample)
+    out = image.copy()
+    out.thumbnail(size)
+    return out
 
 def get_cropspec(image, corners, rotation):
     t, l, r, b = corners

@@ -381,36 +381,15 @@
 	  </child>
 
 	  <child>
-	    <object class="GtkToolButton" id="toolbutton_zoom_in">
+	    <object class="GtkToolItem" id="toolitem_zoom">
 	      <property name="visible">True</property>
-	      <property name="label" translatable="yes">Zoom in</property>
-	      <property name="use_underline">True</property>
-	      <property name="icon_name">zoom-in</property>
-	      <property name="sensitive">False</property>
 	      <property name="visible_horizontal">True</property>
 	      <property name="visible_vertical">True</property>
 	      <property name="is_important">False</property>
 	    </object>
 	    <packing>
 	      <property name="expand">False</property>
-	      <property name="homogeneous">True</property>
-	    </packing>
-	  </child>
-
-	  <child>
-	    <object class="GtkToolButton" id="toolbutton_zoom_out">
-	      <property name="visible">True</property>
-	      <property name="label" translatable="yes">Zoom out</property>
-	      <property name="use_underline">True</property>
-	      <property name="icon_name">zoom-out</property>
-	      <property name="sensitive">False</property>
-	      <property name="visible_horizontal">True</property>
-	      <property name="visible_vertical">True</property>
-	      <property name="is_important">False</property>
-	    </object>
-	    <packing>
-	      <property name="expand">False</property>
-	      <property name="homogeneous">True</property>
+	      <property name="homogeneous">False</property>
 	    </packing>
 	  </child>
 

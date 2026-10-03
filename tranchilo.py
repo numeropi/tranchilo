@@ -129,12 +129,6 @@ class DragManager(DragManagerBase):
             self.split_mode = split_btn.get_active()
         g['toolbutton3'].connect('clicked', lambda *a: g.rotate_selected('ccw'))
         g['toolbutton4'].connect('clicked', lambda *a: g.rotate_selected('cw'))
-        zoom_in_btn = g['toolbutton_zoom_in']
-        if zoom_in_btn is not None:
-            zoom_in_btn.connect('clicked', lambda *a: self.zoom("in"))
-        zoom_out_btn = g['toolbutton_zoom_out']
-        if zoom_out_btn is not None:
-            zoom_out_btn.connect('clicked', lambda *a: self.zoom("out"))
         deskew_btn = g['toolbutton_deskew']
         if deskew_btn is not None:
             deskew_btn.connect('toggled', g.on_deskew_toggled)
@@ -412,26 +406,34 @@ class DragManager(DragManagerBase):
         if loop is not None and loop.is_running():
             loop.quit()
 
-    # Zoom adjusts display size in 5% steps (100%, 95%, … down to fit).
+    # Zoom adjusts display size in 2% steps, down to ZOOM_MIN_PERCENT.
     # The image lives in a ScrolledWindow so zooming in adds scrollbars
     # instead of growing the window.
     def zoom(self, in_out):
         if self.image is None or not hasattr(self, 'copy_of_original'):
             return
-        pct = zoom_percent_from_scale(self.scale)
-        fit_pct = getattr(self, 'fit_zoom_percent', None)
-        if fit_pct is None:
-            fit_pct = zoom_percent_from_scale(
-                getattr(self, 'fit_scale', self.scale))
+        pct = int(getattr(self, 'zoom_percent', None)
+                  or zoom_percent_from_scale(self.scale))
         if in_out == "in":
-            if pct >= 100:
+            if pct >= ZOOM_MAX_PERCENT:
                 return
-            new_pct = min(100, pct + ZOOM_PERCENT_STEP)
+            new_pct = min(ZOOM_MAX_PERCENT, pct + ZOOM_UI_STEP)
         else:
-            if pct <= fit_pct:
+            if pct <= ZOOM_MIN_PERCENT:
                 return
-            new_pct = max(fit_pct, pct - ZOOM_PERCENT_STEP)
+            new_pct = max(ZOOM_MIN_PERCENT, pct - ZOOM_UI_STEP)
+        self.set_zoom_percent(new_pct)
+
+    def set_zoom_percent(self, new_pct):
+        """Set absolute display zoom percent (supports values above 100)."""
+        if self.image is None or not hasattr(self, 'copy_of_original'):
+            return
+        new_pct = int(new_pct)
+        new_pct = max(ZOOM_MIN_PERCENT, min(ZOOM_MAX_PERCENT, new_pct))
+        pct = int(getattr(self, 'zoom_percent', None)
+                  or zoom_percent_from_scale(self.scale))
         if new_pct == pct:
+            self.g.update_zoom_buttons()
             return
         new_scale = scale_from_zoom_percent(new_pct)
 
@@ -445,8 +447,7 @@ class DragManager(DragManagerBase):
         image = self.copy_of_original
         # Must reset .w and .h since those may have been "rotated".
         self.w, self.h = image.size
-        thumbnail = image.copy()
-        thumbnail.thumbnail(thumbnail_size_for_zoom(self.w, self.h, new_pct))
+        thumbnail = make_zoom_thumbnail(image, new_pct)
         self._keep_history_on_set_image = True
         try:
             self.image = thumbnail
@@ -723,6 +724,7 @@ class App:
         self.setup_statusbar_visibility()
         self.setup_batch_progress()
         self.setup_deskew_bar()
+        self.setup_zoom_control()
         self.task = CropTask(self)
         self.task.compress_mode = self.settings["compress"]
         self.dirchooser = None
@@ -790,8 +792,6 @@ class App:
             ('toolbutton2', _("Next image (↓ / Esc)")),
             ('toolbutton3', _("Rotate left (,)")),
             ('toolbutton4', _("Rotate right (.)")),
-            ('toolbutton_zoom_in', _("Zoom in (z / Ctrl++)")),
-            ('toolbutton_zoom_out', _("Zoom out (Z / Ctrl+-)")),
             ('toolbutton_deskew',
              _("Deskew current page (dialog).\n"
                "With several Files selected: auto-deskew all in memory "
@@ -983,6 +983,40 @@ class App:
         self.deskew_apply_btn = None
         self.deskew_cancel_btn = None
         self.deskew_angle_label = None
+
+    def setup_zoom_control(self):
+        """Toolbar: 'Zoom xx %' label plus clickable − / + buttons (±5%)."""
+        self.zoom_label = None
+        self.zoom_minus_btn = None
+        self.zoom_plus_btn = None
+        item = self['toolitem_zoom']
+        if item is None:
+            return
+        box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=4)
+        box.set_margin_start(4)
+        box.set_margin_end(4)
+
+        label = gtk.Label(label=_("Zoom — %"))
+        label.set_xalign(0.0)
+
+        minus = gtk.Button(label="−")
+        minus.set_sensitive(False)
+        minus.set_tooltip_text(_("Zoom out 2% (Z / Ctrl+-)"))
+        minus.connect('clicked', lambda *a: self.drag.zoom("out"))
+
+        plus = gtk.Button(label="+")
+        plus.set_sensitive(False)
+        plus.set_tooltip_text(_("Zoom in 2% (z / Ctrl++)"))
+        plus.connect('clicked', lambda *a: self.drag.zoom("in"))
+
+        box.pack_start(label, False, False, 0)
+        box.pack_start(minus, False, False, 0)
+        box.pack_start(plus, False, False, 0)
+        box.show_all()
+        item.add(box)
+        self.zoom_label = label
+        self.zoom_minus_btn = minus
+        self.zoom_plus_btn = plus
 
     def _ensure_deskew_dialog(self):
         """Create the deskew dialog once; reuse while the app runs."""
@@ -1432,12 +1466,11 @@ class App:
         except Exception:
             drag.round_x, drag.round_y = 1, 1
 
-        # Rebuild display thumbnail (same approach as zoom()).
-        fit_pct = fit_zoom_percent(drag.w, drag.h, max_w, max_h)
-        pct = min(100, max(fit_pct, min(100, int(pct))))
+        # Rebuild display at height-fill zoom (image size changed after deskew).
+        pct = self.default_height_zoom_percent(drag.w, drag.h)
+        fit_pct = ZOOM_MIN_PERCENT
         scale = scale_from_zoom_percent(pct)
-        thumbnail = rotated.copy()
-        thumbnail.thumbnail(thumbnail_size_for_zoom(drag.w, drag.h, pct))
+        thumbnail = make_zoom_thumbnail(rotated, pct)
         drag._keep_history_on_set_image = True
         try:
             drag.image = thumbnail
@@ -2613,30 +2646,50 @@ class App:
         if next_btn is not None:
             next_btn.set_sensitive(total > 0 and index < total - 1)
 
+    def get_image_viewport_size(self):
+        """Pixel size of the image ScrolledWindow (fallback: screen estimate)."""
+        # Let maximize / paned finish allocating before we measure.
+        while gtk.events_pending():
+            gtk.main_iteration_do(False)
+        scroll = self['scrolledwindow1']
+        if scroll is not None:
+            alloc = scroll.get_allocation()
+            w, h = int(alloc.width), int(alloc.height)
+            if w >= 64 and h >= 64:
+                return max(64, w - 4), max(64, h - 4)
+        return int(max_w), int(max_h)
+
+    def default_height_zoom_percent(self, image_w, image_h):
+        """Zoom % so the image height fills the visible viewport height."""
+        vw, vh = self.get_image_viewport_size()
+        return fit_zoom_percent_to_height(image_w, image_h, vh, vw)
+
     def update_zoom_buttons(self):
         drag = self.drag
-        zoom_in = self['toolbutton_zoom_in']
-        zoom_out = self['toolbutton_zoom_out']
         menu_zoom_in = self['menuitem_zoom_in']
         menu_zoom_out = self['menuitem_zoom_out']
+        label = getattr(self, 'zoom_label', None)
+        minus = getattr(self, 'zoom_minus_btn', None)
+        plus = getattr(self, 'zoom_plus_btn', None)
         has_image = drag.image is not None
         pct = getattr(drag, 'zoom_percent', None)
         if pct is None:
             pct = zoom_percent_from_scale(getattr(drag, 'scale', 1) or 1)
-        fit = getattr(drag, 'fit_zoom_percent', None)
-        if fit is None:
-            fit = zoom_percent_from_scale(
-                getattr(drag, 'fit_scale', pct) or pct)
-        can_zoom_in = has_image and pct < 100
-        can_zoom_out = has_image and pct > fit
-        if zoom_in is not None:
-            zoom_in.set_sensitive(can_zoom_in)
-        if zoom_out is not None:
-            zoom_out.set_sensitive(can_zoom_out)
+        can_zoom_in = has_image and pct < ZOOM_MAX_PERCENT
+        can_zoom_out = has_image and pct > ZOOM_MIN_PERCENT
         if menu_zoom_in is not None:
             menu_zoom_in.set_sensitive(can_zoom_in)
         if menu_zoom_out is not None:
             menu_zoom_out.set_sensitive(can_zoom_out)
+        if label is not None:
+            if has_image:
+                label.set_text(_("Zoom %d %%") % int(pct))
+            else:
+                label.set_text(_("Zoom — %"))
+        if minus is not None:
+            minus.set_sensitive(can_zoom_out)
+        if plus is not None:
+            plus.set_sensitive(can_zoom_in)
 
     def _app_version(self):
         app_dir = os.path.dirname(os.path.abspath(__file__))
@@ -3030,17 +3083,12 @@ class App:
                     self.set_deskew_mode(False)
                 drag.round_x, drag.round_y = image_round(image)
                 drag.w, drag.h = image.size
-                prev_scale = getattr(drag, 'scale', None)
-                fit_pct = fit_zoom_percent(drag.w, drag.h, max_w, max_h)
+                # Default: fill the visible viewport height with the full image height.
+                pct = self.default_height_zoom_percent(drag.w, drag.h)
+                fit_pct = ZOOM_MIN_PERCENT
                 fit_scale = scale_from_zoom_percent(fit_pct)
-                if prev_scale is not None:
-                    prev_pct = zoom_percent_from_scale(prev_scale)
-                    pct = min(100, max(fit_pct, prev_pct))
-                else:
-                    pct = fit_pct
                 scale = scale_from_zoom_percent(pct)
-                thumbnail = image.copy()
-                thumbnail.thumbnail(thumbnail_size_for_zoom(drag.w, drag.h, pct))
+                thumbnail = make_zoom_thumbnail(image, pct)
             except (IOError,) as detail:
                 m = gtk.MessageDialog(
                     transient_for=self['window1'],
