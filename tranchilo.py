@@ -2138,7 +2138,7 @@ class App:
             menu.append(item_show)
             menu.append(gtk.SeparatorMenuItem())
         item_reveal = gtk.MenuItem.new_with_label(_("See in file-explorer"))
-        item_delete = gtk.MenuItem.new_with_label(_("Delete image from disk"))
+        item_delete = gtk.MenuItem.new_with_label(_("Move image to trash"))
         item_reveal.connect(
             'activate', lambda *_a, i=idx: self.reveal_file_in_explorer(i))
         item_delete.connect(
@@ -2208,25 +2208,25 @@ class App:
             destroy_with_parent=True,
             message_type=gtk.MessageType.WARNING,
             buttons=gtk.ButtonsType.YES_NO,
-            text=_("Delete image from disk?"),
+            text=_("Move image to trash?"),
         )
         dialog.format_secondary_text(
-            _("Permanently delete:\n%s\n\nThis cannot be undone.") % path)
+            _("Move to trash:\n%s") % path)
         dialog.set_default_response(gtk.ResponseType.NO)
         response = dialog.run()
         dialog.destroy()
         if response != gtk.ResponseType.YES:
             return
         try:
-            os.remove(path)
-        except OSError as detail:
+            Gio.File.new_for_path(os.path.abspath(path)).trash(None)
+        except Exception as detail:
             err = gtk.MessageDialog(
                 transient_for=self['window1'],
                 modal=True,
                 destroy_with_parent=True,
                 message_type=gtk.MessageType.ERROR,
                 buttons=gtk.ButtonsType.OK,
-                text=_("Could not delete %s: %s") % (base, detail),
+                text=_("Could not move %s to trash: %s") % (base, detail),
             )
             err.run()
             err.destroy()
@@ -2234,7 +2234,7 @@ class App:
 
         was_current = (idx == getattr(self, 'current_idx', -1))
         del self.names[idx]
-        self.log(_("Deleted %s") % base)
+        self.log(_("Moved to trash: %s") % base)
 
         if not self.names:
             self.rebuild_file_list(-1)
