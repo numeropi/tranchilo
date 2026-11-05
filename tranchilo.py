@@ -2071,25 +2071,27 @@ class App:
         return sorted(set(indices))
 
     def rotate_selected(self, direction):
-        """Rotate current image, or batch-rotate multi-selected Files entries."""
+        """Rotate selected image(s) 90° on disk (original files, not out/)."""
         if direction not in ('ccw', 'cw'):
             return
+        if getattr(self, '_batch_busy', False):
+            self.log(_("A batch operation is already running"))
+            return
+
         indices = self.get_file_list_selected_indices()
         current = getattr(self, 'current_idx', -1)
 
-        # No multi-selection: keep the existing in-memory rotate for the
-        # image being edited.
+        # Single / none selected: rotate the selected row, else the current image.
         if len(indices) <= 1:
-            if self.drag.image is None:
-                return
-            if direction == 'ccw':
-                self.drag.rotate_ccw(record=True)
+            if len(indices) == 1:
+                idx_list = indices
+            elif 0 <= current < len(self.names):
+                idx_list = [current]
             else:
-                self.drag.rotate_cw(record=True)
-            return
-
-        if getattr(self, '_batch_busy', False):
-            self.log(_("A batch operation is already running"))
+                return
+            paths = [self.names[i] for i in idx_list]
+            self._start_batch_rotate(
+                paths, direction, current in idx_list, len(paths))
             return
 
         n = len(indices)
@@ -2120,8 +2122,17 @@ class App:
         self._start_batch_rotate(paths, direction, current in indices, n)
 
     def _start_batch_rotate(self, paths, direction, reload_current, n):
-        """Run disk rotations in a worker thread; update a bottom progress bar."""
+        """Overwrite originals on disk; progress only in the bottom bar (no list pies)."""
         self._batch_busy = True
+        # Never show Files-list progress pies during rotate.
+        if getattr(self, '_crop_pies', None):
+            for path in paths:
+                try:
+                    idx = self.names.index(path)
+                except ValueError:
+                    continue
+                self._crop_pies.pop(idx, None)
+                self._file_list_row_changed(idx)
         bar = getattr(self, 'batch_progress', None)
         if bar is not None:
             bar.set_fraction(0.0)
@@ -2137,14 +2148,24 @@ class App:
                     errors.append("%s: %s" % (os.path.basename(path), err))
                 done = i + 1
                 GLib.idle_add(
-                    self._on_batch_rotate_progress, done, n,
-                    os.path.basename(path))
+                    self._on_batch_rotate_progress, done, n, path)
             GLib.idle_add(
-                self._on_batch_rotate_done, errors, n, reload_current)
+                self._on_batch_rotate_done, errors, n, reload_current, paths)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_batch_rotate_progress(self, done, n, name):
+    def _on_batch_rotate_progress(self, done, n, path):
+        name = os.path.basename(path) if path else ""
+        # Drop any stale in-memory edit so reload reads the rotated original.
+        if path:
+            self.clear_memory_edit(path)
+            try:
+                idx = self.names.index(path)
+            except ValueError:
+                idx = None
+            if idx is not None and getattr(self, '_crop_pies', None):
+                self._crop_pies.pop(idx, None)
+                self._file_list_row_changed(idx)
         bar = getattr(self, 'batch_progress', None)
         if bar is not None:
             bar.set_fraction(done / float(max(n, 1)))
@@ -2152,13 +2173,15 @@ class App:
         self.log(_("Rotating %d/%d…") % (done, n))
         return False
 
-    def _on_batch_rotate_done(self, errors, n, reload_current):
+    def _on_batch_rotate_done(self, errors, n, reload_current, paths=None):
         self._batch_busy = False
         bar = getattr(self, 'batch_progress', None)
         if bar is not None:
             bar.hide()
             bar.set_fraction(0.0)
             bar.set_text("")
+        for path in (paths or []):
+            self.clear_memory_edit(path)
         if errors:
             self.show_error(
                 _("Some rotations failed:\n%s") % "\n".join(errors[:12]),
@@ -2167,6 +2190,8 @@ class App:
             self.log(_("Rotated %d images") % n)
         if reload_current and getattr(self, 'current_idx', -1) >= 0:
             self.drag.request_jump(self.current_idx)
+        else:
+            self.refresh_file_list_status()
         return False
 
     def _jump_to_file_index(self, idx):
