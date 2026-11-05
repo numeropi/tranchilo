@@ -3098,10 +3098,9 @@ class App:
                 if v == 4:
                     new_files = self.choose_files()
                     if new_files:
-                        start = len(self.names)
-                        self.names.extend(new_files)
-                        idx = self.maybe_resume_after_last(
-                            self.names[start:], 0) + start
+                        self.clear_skipped()
+                        self.names = list(new_files)
+                        idx = 0
                         self.update_file_list(idx)
                     continue
                 if v == 5:
@@ -3117,10 +3116,9 @@ class App:
                     self.pending_recent = None
                     new_files = self.open_recent_path(path)
                     if new_files:
-                        start = len(self.names)
-                        self.names.extend(new_files)
-                        idx = self.maybe_resume_after_last(
-                            self.names[start:], 0) + start
+                        self.clear_skipped()
+                        self.names = list(new_files)
+                        idx = 0
                         self.update_file_list(idx)
                     continue
                 if v == 7:
@@ -3206,13 +3204,14 @@ class App:
                     break
                 if v == 7:             # jump to file from side list
                     break
-                if v == 4:             # open more files
+                if v == 4:             # open files (replace Files list)
                     new_files = self.choose_files()
                     if new_files:
-                        self.names[idx + 1:idx + 1] = new_files
-                        self.set_image_title(image_name, idx, len(self.names))
-                        self.update_nav_buttons(idx, len(self.names))
+                        self.clear_skipped()
+                        self.names = list(new_files)
+                        idx = 0
                         self.update_file_list(idx)
+                        break              # reload first of new selection
                     v = 2
                     continue
                 if v == 5:             # open directory
@@ -3225,15 +3224,16 @@ class App:
                         break              # reload first file of new dir
                     v = 2
                     continue
-                if v == 6:             # open recent file/folder
+                if v == 6:             # open recent file/folder (replace Files list)
                     path = self.pending_recent
                     self.pending_recent = None
                     new_files = self.open_recent_path(path)
                     if new_files:
-                        self.names[idx + 1:idx + 1] = new_files
-                        self.set_image_title(image_name, idx, len(self.names))
-                        self.update_nav_buttons(idx, len(self.names))
+                        self.clear_skipped()
+                        self.names = list(new_files)
+                        idx = 0
                         self.update_file_list(idx)
+                        break              # reload first of new selection
                     v = 2
                     continue
                 if v == 0:
