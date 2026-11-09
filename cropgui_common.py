@@ -41,9 +41,12 @@ def _(s): return s  # TODO: i18n
     DRAG_BL, DRAG_B, DRAG_BR,
     DRAG_SPLIT,
     DRAG_DESKEW,
-) = list(range(12))
+    DRAG_CROP_SHAPE,
+) = list(range(13))
 
 DEFAULT_SPLIT_POINTS = ((0.5, 0.0), (0.5, 1.0))
+# Closed polygon in crop-relative coords (TL → TR → BR → BL).
+DEFAULT_CROP_SHAPE = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
 
 
 POPULAR_FORMATS = ((1, 1), (4, 3), (3, 2), (16, 9))
@@ -487,9 +490,20 @@ CropRequest = namedtuple(
     "CropRequest",
     ["image", "image_name", "corners", "rotation", "target", "split",
      "split_points", "split_fill", "split_fill_color", "save_from_memory",
-     "on_done"],
-    defaults=(False, DEFAULT_SPLIT_POINTS, True, "#ffffff", False, None),
+     "crop_shape_points", "on_done"],
+    defaults=(False, DEFAULT_SPLIT_POINTS, True, "#ffffff", False,
+              DEFAULT_CROP_SHAPE, None),
 )
+
+
+def crop_shape_is_rectangular(points):
+    """True when points match the default axis-aligned crop rectangle."""
+    if not points or len(points) != len(DEFAULT_CROP_SHAPE):
+        return False
+    for (x, y), (dx, dy) in zip(points, DEFAULT_CROP_SHAPE):
+        if abs(float(x) - dx) > 1e-9 or abs(float(y) - dy) > 1e-9:
+            return False
+    return True
 
 
 def split_output_names(target):
@@ -800,6 +814,13 @@ class CropTask(object):
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
+                    shape = getattr(
+                        task, "crop_shape_points", None) or DEFAULT_CROP_SHAPE
+                    if not crop_shape_is_rectangular(shape):
+                        self.apply_crop_shape_fill(
+                            target, shape,
+                            fill=task.split_fill,
+                            fill_color=task.split_fill_color)
                 if task.split:
                     self.split_cropped(
                         target, image, task.split_points,
@@ -843,6 +864,12 @@ class CropTask(object):
         if r <= l or b <= t:
             raise ValueError(_("Invalid crop rectangle"))
         cropped = img.crop((l, t, r, b))
+        shape = getattr(task, "crop_shape_points", None) or DEFAULT_CROP_SHAPE
+        if not crop_shape_is_rectangular(shape):
+            cropped = self._mask_crop_shape(
+                cropped, shape,
+                fill=task.split_fill,
+                fill_color=task.split_fill_color)
         target = task.target
         ext = os.path.splitext(target)[1].lower()
         save_kw = {}
@@ -868,6 +895,50 @@ class CropTask(object):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+
+    def _crop_shape_pixel_points(self, size, crop_shape_points):
+        """Map crop-relative shape fractions to pixel coords inside size."""
+        width, height = size
+        y1 = max(height - 1, 0)
+        x1 = max(width - 1, 0)
+        pts = []
+        for xf, yf in crop_shape_points:
+            px = clamp(int(round(width * clamp(float(xf), 0.0, 1.0))), 0, x1)
+            py = clamp(int(round(height * clamp(float(yf), 0.0, 1.0))), 0, y1)
+            pts.append((px, py))
+        if len(pts) < 3:
+            pts = [(0, 0), (x1, 0), (x1, y1), (0, y1)]
+        return pts
+
+    def _mask_crop_shape(self, cropped, crop_shape_points,
+                         fill=True, fill_color="#ffffff"):
+        """Keep polygon pixels; fill (or transparency) the rest of the rectangle."""
+        pts = self._crop_shape_pixel_points(cropped.size, crop_shape_points)
+        fill_rgb = parse_hex_color(fill_color)
+        result = self._split_polygon_side(
+            cropped, pts, fill_rgb, empty=not fill)
+        if result is None:
+            raise OSError(_("Crop shape failed: empty polygon"))
+        return result
+
+    def apply_crop_shape_fill(self, target, crop_shape_points,
+                              fill=True, fill_color="#ffffff"):
+        """Re-write a rectangular crop with trapezoid/polygon mask + fill."""
+        try:
+            cropped = Image.open(target)
+        except IOError as detail:
+            raise OSError(
+                _("Crop shape failed: could not open %s: %s") % (target, detail))
+        shaped = self._mask_crop_shape(
+            cropped, crop_shape_points, fill=fill, fill_color=fill_color)
+        out = self._save_split_image(shaped, target, cropped)
+        # Transparency may force JPEG → PNG; drop the unused JPEG.
+        if out != target and os.path.isfile(target):
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+        return out
 
     def _split_polygon_side(self, cropped, polygon, fill_rgb, empty=False):
         """Return one side of a split as a rectangular image.
@@ -1057,7 +1128,16 @@ class DragManagerBase(object):
         self._split_handle_radius = 8
         self._split_line_hit = 6
         self._split_click_slop = 4
-        # Per-image override from the eyedropper (not saved to settings).
+        # Crop-frame polygon (trapezoid etc.); default is the AABB rectangle.
+        self.crop_shape_points = [list(p) for p in DEFAULT_CROP_SHAPE]
+        self.crop_shape_customized = False
+        self.crop_shape_drag_index = None
+        self.crop_shape_x0 = None
+        self.crop_shape_y0 = None
+        self.crop_shape_hover = False
+        self.crop_shape_moved = False
+        self.crop_shape_edge_insert = None
+        # Session override from the eyedropper; carried across images.
         self.split_fill_color_override = None
         self.picking_fill_color = False
         self._undo_stack = []
@@ -1082,6 +1162,8 @@ class DragManagerBase(object):
             getattr(self, '_rotation', 1),
             tuple(tuple(p) for p in self.split_points),
             bool(self.split_customized),
+            tuple(tuple(p) for p in self.crop_shape_points),
+            bool(self.crop_shape_customized),
         )
 
     def _rebuild_display_image(self):
@@ -1100,8 +1182,15 @@ class DragManagerBase(object):
         self.xor = image_rgb.copy().point([x ^ 128 for x in range(256)] * mult)
 
     def _restore_history(self, state):
-        (top, left, right, bottom, w, h, round_x, round_y,
-         rotation, split_points, split_customized) = state
+        if len(state) >= 13:
+            (top, left, right, bottom, w, h, round_x, round_y,
+             rotation, split_points, split_customized,
+             crop_shape_points, crop_shape_customized) = state
+        else:
+            (top, left, right, bottom, w, h, round_x, round_y,
+             rotation, split_points, split_customized) = state
+            crop_shape_points = DEFAULT_CROP_SHAPE
+            crop_shape_customized = False
         self._applying_history = True
         try:
             self.w, self.h = w, h
@@ -1109,6 +1198,8 @@ class DragManagerBase(object):
             self._rotation = rotation
             self.split_points = [list(p) for p in split_points]
             self.split_customized = split_customized
+            self.crop_shape_points = [list(p) for p in crop_shape_points]
+            self.crop_shape_customized = crop_shape_customized
             self.top, self.left, self.right, self.bottom = top, left, right, bottom
             self._rebuild_display_image()
             self.image_set()
@@ -1177,6 +1268,20 @@ class DragManagerBase(object):
 
     def _mark_split_customized(self):
         self.split_customized = True
+
+    def _reset_crop_shape_points(self):
+        self.crop_shape_points = [list(p) for p in DEFAULT_CROP_SHAPE]
+        self.crop_shape_customized = False
+
+    def _mark_crop_shape_customized(self):
+        self.crop_shape_customized = True
+
+    def crop_shape_is_nonrect(self):
+        """True when the crop frame polygon is not the default rectangle."""
+        return (
+            bool(self.crop_shape_customized)
+            or not crop_shape_is_rectangular(self.crop_shape_points)
+        )
 
     def clear_split_fill_override(self):
         self.split_fill_color_override = None
@@ -1289,6 +1394,40 @@ class DragManagerBase(object):
         self.push_history()
         self.split_points.insert(seg_i + 1, [xf, yf])
         self._mark_split_customized()
+        self.render()
+        return True
+
+    def crop_shape_reset(self):
+        """Restore the default rectangular crop frame (no extra vertices)."""
+        self.push_history()
+        self._reset_crop_shape_points()
+        self.crop_shape_hover = False
+        self.render()
+
+    def crop_shape_create_vertex_at(self, x, y):
+        """Insert a vertex on the crop-frame polygon nearest to screen (x, y)."""
+        points = self._crop_shape_screen_points()
+        if len(points) < 2:
+            return False
+        best = None
+        n = len(points)
+        for i in range(n):
+            x0, y0 = points[i]
+            x1, y1 = points[(i + 1) % n]
+            dist2, t = self._split_point_to_segment(x, y, x0, y0, x1, y1)
+            if best is None or dist2 < best[0]:
+                best = (dist2, i, t)
+        if best is None:
+            return False
+        seg_i, t = best[1], best[2]
+        t = clamp(t, 0.05, 0.95)
+        x0, y0 = self.crop_shape_points[seg_i]
+        x1, y1 = self.crop_shape_points[(seg_i + 1) % n]
+        xf = x0 + t * (x1 - x0)
+        yf = y0 + t * (y1 - y0)
+        self.push_history()
+        self.crop_shape_points.insert(seg_i + 1, [xf, yf])
+        self._mark_crop_shape_customized()
         self.render()
         return True
 
@@ -1433,15 +1572,18 @@ class DragManagerBase(object):
             self.w = self.h = 0
             self._image = None
             self._reset_split_points()
-            self.clear_split_fill_override()
+            self._reset_crop_shape_points()
+            self.picking_fill_color = False
             if not keep_history:
                 self.clear_history()
         else:
             self._orig_image = image.copy()
             self._rotation = 1
-            # New image: always start with a centered vertical split line.
+            # New image: centered split + rectangular crop frame.
+            # Fill colour override is kept for the next image.
             self._reset_split_points()
-            self.clear_split_fill_override()
+            self._reset_crop_shape_points()
+            self.picking_fill_color = False
             if not keep_history:
                 self.clear_history()
             self.image_or_rotation_changed()
@@ -1583,6 +1725,14 @@ class DragManagerBase(object):
                 (old_l + float(xf) * old_w, old_t + float(yf) * old_h)
                 for xf, yf in self.split_points
             ]
+        # Same for a non-rectangular crop frame polygon.
+        abs_shape = None
+        if (self.crop_shape_customized and old_w > 0 and old_h > 0
+                and self.crop_shape_points):
+            abs_shape = [
+                (old_l + float(xf) * old_w, old_t + float(yf) * old_h)
+                for xf, yf in self.crop_shape_points
+            ]
 
         self.top, self.bottom = self.fix(top, bottom, self.h, self.round_y, self.rotation in (3, 8))
         self.left, self.right = self.fix(left, right, self.w, self.round_x, self.rotation in (3, 6))
@@ -1601,6 +1751,14 @@ class DragManagerBase(object):
                 for ax, ay in abs_pts
             ]
             self._pin_split_endpoints()
+        if abs_shape is not None:
+            new_w = float(max(self.right - self.left, 1))
+            new_h = float(max(self.bottom - self.top, 1))
+            self.crop_shape_points = [
+                [clamp((ax - self.left) / new_w, 0.0, 1.0),
+                 clamp((ay - self.top) / new_h, 0.0, 1.0)]
+                for ax, ay in abs_shape
+            ]
         self.render()
 
     def _pin_split_endpoints(self):
@@ -1636,8 +1794,12 @@ class DragManagerBase(object):
         assert isinstance(r, int), r
         assert isinstance(b, int), b
 
+        shape_pts = self._crop_shape_screen_points()
         mask = Image.new('1', self.image.size, 0)
-        mask.paste(1, (l, t, r, b))
+        if len(shape_pts) >= 3 and self.crop_shape_is_nonrect():
+            ImageDraw.Draw(mask).polygon(shape_pts, fill=1)
+        else:
+            mask.paste(1, (l, t, r, b))
         image = Image.composite(self.image, self.blurred, mask)
 
         if self.show_handles:
@@ -1660,26 +1822,24 @@ class DragManagerBase(object):
             image = image.convert('RGB')
 
         if self.show_handles:
-            # Outer crop border. Keep the stroke fully inside the image
-            # (and on the inner side of the exclusive crop edges).
+            # Outer crop border (polygon when middle points / trapezoid).
             draw = ImageDraw.Draw(image)
-            rgb = self._guide_rgb()
+            active = self.crop_shape_hover or self.state == DRAG_CROP_SHAPE
+            if active:
+                rgb = (0, 200, 0)
+            else:
+                rgb = self._guide_rgb()
             color = color_for_image_mode(rgb, image.mode)
-            stroke = 2
-            half = stroke // 2
-            iw, ih = image.size
-            x0 = clamp(l, half, max(half, iw - 1 - half))
-            y0 = clamp(t, half, max(half, ih - 1 - half))
-            x1 = clamp(max(l, r - 1), half, max(half, iw - 1 - half))
-            y1 = clamp(max(t, b - 1), half, max(half, ih - 1 - half))
-            if x1 < x0:
-                x0 = x1 = clamp((l + r) // 2, half, max(half, iw - 1 - half))
-            if y1 < y0:
-                y0 = y1 = clamp((t + b) // 2, half, max(half, ih - 1 - half))
-            draw.line([x0, y0, x1, y0], fill=color, width=stroke)
-            draw.line([x0, y1, x1, y1], fill=color, width=stroke)
-            draw.line([x0, y0, x0, y1], fill=color, width=stroke)
-            draw.line([x1, y0, x1, y1], fill=color, width=stroke)
+            stroke = 3 if active else 2
+            if len(shape_pts) >= 2:
+                ring = list(shape_pts) + [shape_pts[0]]
+                draw.line(ring, fill=color, width=stroke)
+            # Handles on every frame vertex (corners + middle points).
+            rad = self._split_handle_radius
+            for cx, cy in shape_pts:
+                draw.ellipse(
+                    [cx - rad, cy - rad, cx + rad, cy + rad],
+                    fill=color, outline=color)
 
         if self.split_mode:
             points = self._split_screen_points()
@@ -1802,6 +1962,18 @@ class DragManagerBase(object):
             for xf, yf in self.split_points
         ]
 
+    def _crop_shape_screen_points(self):
+        """Return crop-frame polygon vertices in display coordinates."""
+        t, l, r, b = self.get_screencorners()
+        w = max(r - l, 1)
+        h = max(b - t, 1)
+        pts = self.crop_shape_points or DEFAULT_CROP_SHAPE
+        return [
+            (l + int(round(w * clamp(float(xf), 0.0, 1.0))),
+             t + int(round(h * clamp(float(yf), 0.0, 1.0))))
+            for xf, yf in pts
+        ]
+
     def _split_point_to_segment(self, px, py, x0, y0, x1, y1):
         """Return (distance_sq, t) for closest point on segment to (px, py)."""
         dx = x1 - x0
@@ -1838,6 +2010,30 @@ class DragManagerBase(object):
             return None
         return ('edge', best[1], best[2])
 
+    def _hit_crop_shape(self, x, y):
+        """Return ('vertex', i) or ('edge', i, t) or None for the crop frame."""
+        points = self._crop_shape_screen_points()
+        if not points:
+            return None
+        rad2 = (self._split_handle_radius + 4) ** 2
+        for i, (px, py) in enumerate(points):
+            if (x - px) ** 2 + (y - py) ** 2 <= rad2:
+                return ('vertex', i)
+        line2 = self._split_line_hit ** 2
+        best = None
+        n = len(points)
+        for i in range(n):
+            x0, y0 = points[i]
+            x1, y1 = points[(i + 1) % n]
+            dist2, t = self._split_point_to_segment(x, y, x0, y0, x1, y1)
+            if t < 0.05 or t > 0.95:
+                continue
+            if dist2 <= line2 and (best is None or dist2 < best[0]):
+                best = (dist2, i, t)
+        if best is None:
+            return None
+        return ('edge', best[1], best[2])
+
     def update_split_hover(self, x, y):
         """Highlight the split line while the pointer is over it."""
         hover = bool(self.split_mode and self._hit_split(x, y) is not None)
@@ -1846,6 +2042,41 @@ class DragManagerBase(object):
         self.split_hover = hover
         self.render()
         return hover
+
+    def update_crop_shape_hover(self, x, y):
+        """Highlight the crop frame while the pointer is over a vertex/edge."""
+        if getattr(self, 'deskew_mode', False):
+            hover = False
+        else:
+            hover = self._hit_crop_shape(x, y) is not None
+        if hover == self.crop_shape_hover:
+            return hover
+        self.crop_shape_hover = hover
+        self.render()
+        return hover
+
+    def _classify_resize_only(self, x, y):
+        """AABB resize zone under (x, y), ignoring split/shape handles."""
+        t, l, r, b = self.get_screencorners()
+        dx = (r - l) / 4
+        dy = (b - t) / 4
+
+        if x < l: return DRAG_NONE
+        if x > r: return DRAG_NONE
+        if y < t: return DRAG_NONE
+        if y > b: return DRAG_NONE
+
+        if x < l + dx:
+            if y < t + dy: return DRAG_TL
+            if y < b - dy: return DRAG_L
+            return DRAG_BL
+        if x < r - dx:
+            if y < t + dy: return DRAG_T
+            if y < b - dy: return DRAG_C
+            return DRAG_B
+        if y < t + dy: return DRAG_TR
+        if y < b - dy: return DRAG_R
+        return DRAG_BR
 
     def classify(self, x, y):
         if getattr(self, 'deskew_mode', False):
@@ -1856,27 +2087,10 @@ class DragManagerBase(object):
         if self.split_mode and self._hit_split(x, y) is not None:
             return DRAG_SPLIT
 
-        t, l, r, b = self.get_screencorners()
-        dx = (r - l) / 4
-        dy = (b - t) / 4
+        if self._hit_crop_shape(x, y) is not None:
+            return DRAG_CROP_SHAPE
 
-        if x < l: return DRAG_NONE
-        if x > r: return DRAG_NONE
-        if y < t: return DRAG_NONE
-        if y > b: return DRAG_NONE
-
-        if x < l+dx:
-            if y < t+dy: return DRAG_TL
-            if y < b-dy: return DRAG_L
-            return DRAG_BL
-        if x < r-dx:
-            if y < t+dy: return DRAG_T
-            if y < b-dy: return DRAG_C
-            return DRAG_B
-        else:
-            if y < t+dy: return DRAG_TR
-            if y < b-dy: return DRAG_R
-            return DRAG_BR
+        return self._classify_resize_only(x, y)
 
     cursor_map = {
         DRAG_TL: 'top_left_corner',
@@ -1890,6 +2104,7 @@ class DragManagerBase(object):
         DRAG_C: 'fleur',
         DRAG_SPLIT: 'sb_h_double_arrow',
         DRAG_DESKEW: 'exchange',
+        DRAG_CROP_SHAPE: 'hand1',
     }
 
     def drag_start(self, x, y, fixed=False):
@@ -1907,6 +2122,11 @@ class DragManagerBase(object):
         self.split_y0 = None
         self.split_moved = False
         self.split_edge_insert = None
+        self.crop_shape_drag_index = None
+        self.crop_shape_x0 = None
+        self.crop_shape_y0 = None
+        self.crop_shape_moved = False
+        self.crop_shape_edge_insert = None
 
         if getattr(self, 'deskew_mode', False):
             if self._deskew_hit_handle(x, y):
@@ -1955,6 +2175,51 @@ class DragManagerBase(object):
                 self.fixed_ratio = False
                 return
 
+        shape_hit = self._hit_crop_shape(x, y)
+        if shape_hit is not None:
+            n = len(self.crop_shape_points)
+            # Default rectangle corners still resize the AABB (classic crop).
+            # Shift+drag a corner, or any drag once customized / on a middle
+            # point, edits the trapezoid polygon instead.
+            if (shape_hit[0] == 'vertex'
+                    and not fixed
+                    and not self.crop_shape_customized
+                    and crop_shape_is_rectangular(self.crop_shape_points)):
+                self.state = self._classify_resize_only(x, y)
+                if self.state in (DRAG_TL, DRAG_TR, DRAG_BL, DRAG_BR):
+                    self.fixed_ratio = False
+                else:
+                    self.fixed_ratio = False
+                return
+            if shape_hit[0] == 'vertex':
+                self.crop_shape_drag_index = shape_hit[1]
+                self.crop_shape_x0 = self.crop_shape_points[
+                    self.crop_shape_drag_index][0]
+                self.crop_shape_y0 = self.crop_shape_points[
+                    self.crop_shape_drag_index][1]
+            else:
+                # Edge: click inserts a vertex; Shift+click inserts and drags.
+                seg_i, t = shape_hit[1], shape_hit[2]
+                x0, y0 = self.crop_shape_points[seg_i]
+                x1, y1 = self.crop_shape_points[(seg_i + 1) % n]
+                xf = x0 + t * (x1 - x0)
+                yf = y0 + t * (y1 - y0)
+                insert_at = seg_i + 1
+                self.crop_shape_edge_insert = (insert_at, xf, yf)
+                if fixed:
+                    self.crop_shape_points.insert(insert_at, [xf, yf])
+                    self.crop_shape_drag_index = insert_at
+                    self.crop_shape_edge_insert = None
+                    self.crop_shape_x0 = xf
+                    self.crop_shape_y0 = yf
+                    self.crop_shape_moved = True
+                    self._mark_crop_shape_customized()
+                    self.render()
+            self.crop_shape_hover = True
+            self.state = DRAG_CROP_SHAPE
+            self.fixed_ratio = False
+            return
+
         self.state = self.classify(x, y)
         if self.state in (DRAG_TL, DRAG_TR, DRAG_BL, DRAG_BR):
             self.fixed_ratio = fixed
@@ -1977,6 +2242,39 @@ class DragManagerBase(object):
             if notify is not None:
                 notify(self.deskew_angle)
             return
+
+        if self.state == DRAG_CROP_SHAPE:
+            t, l, r, b = self.get_corners()
+            width = float(max(r - l, 1))
+            height = float(max(b - t, 1))
+            screen_dx = x - self.x0
+            screen_dy = y - self.y0
+            if (abs(screen_dx) > self._split_click_slop
+                    or abs(screen_dy) > self._split_click_slop):
+                self.crop_shape_moved = True
+            # Dragging a frame edge (not a vertex) resizes the AABB; a
+            # click-without-drag still inserts a middle point on release.
+            if (self.crop_shape_drag_index is None
+                    and self.crop_shape_edge_insert is not None
+                    and self.crop_shape_moved):
+                self.crop_shape_edge_insert = None
+                self.state = self._classify_resize_only(self.x0, self.y0)
+                self.fixed_ratio = False
+                # Fall through to normal crop resize below.
+            else:
+                dx = screen_dx * float(self.scale)
+                dy = screen_dy * float(self.scale)
+                delta_x = dx / width
+                delta_y = dy / height
+                if self.crop_shape_drag_index is not None:
+                    idx = self.crop_shape_drag_index
+                    new_x = clamp(self.crop_shape_x0 + delta_x, 0.0, 1.0)
+                    new_y = clamp(self.crop_shape_y0 + delta_y, 0.0, 1.0)
+                    self.crop_shape_points[idx] = [new_x, new_y]
+                    if self.crop_shape_moved:
+                        self._mark_crop_shape_customized()
+                self.render()
+                return
 
         if self.state == DRAG_SPLIT:
             t, l, r, b = self.get_corners()
@@ -2079,10 +2377,20 @@ class DragManagerBase(object):
             idx, xf, yf = self.split_edge_insert
             self.split_points.insert(idx, [xf, yf])
             self._mark_split_customized()
+        if (self.state == DRAG_CROP_SHAPE
+                and not self.crop_shape_moved
+                and self.crop_shape_edge_insert
+                and self.crop_shape_drag_index is None):
+            # Click on the frame edge (no drag): insert a middle point.
+            idx, xf, yf = self.crop_shape_edge_insert
+            self.crop_shape_points.insert(idx, [xf, yf])
+            self._mark_crop_shape_customized()
         self.split_drag_all = False
         self.split_points0 = None
         self.split_edge_insert = None
         self.split_drag_index = None
+        self.crop_shape_drag_index = None
+        self.crop_shape_edge_insert = None
         self.set_crop(self.top, self.left, self.right, self.bottom)
         self.state = DRAG_NONE
         self._commit_drag_history()

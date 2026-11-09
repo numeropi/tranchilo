@@ -170,6 +170,8 @@ class DragManager(DragManagerBase):
         if event.button == 3:
             if self.split_mode and self._hit_split(x, y) is not None:
                 self.show_split_context_menu(event, x, y)
+            elif self._hit_crop_shape(x, y) is not None:
+                self.show_crop_shape_context_menu(event, x, y)
             return
         if event.button != 1:
             return
@@ -186,6 +188,23 @@ class DragManager(DragManagerBase):
         menu.append(reset)
         # Eyedropper only with intermediate vertices and solid-colour fill.
         if (len(self.split_points) > 2
+                and self.g.settings.get("split_fill_missing", True)):
+            define = gtk.MenuItem.new_with_label("Define fill colour")
+            define.connect('activate', lambda *a: self.start_fill_color_pick())
+            menu.append(define)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+
+    def show_crop_shape_context_menu(self, event, x, y):
+        menu = gtk.Menu()
+        create = gtk.MenuItem.new_with_label("Create vertex point")
+        create.connect(
+            'activate', lambda *a: self.crop_shape_create_vertex_at(x, y))
+        menu.append(create)
+        reset = gtk.MenuItem.new_with_label("Reset")
+        reset.connect('activate', lambda *a: self.crop_shape_reset())
+        menu.append(reset)
+        if (self.crop_shape_is_nonrect()
                 and self.g.settings.get("split_fill_missing", True)):
             define = gtk.MenuItem.new_with_label("Define fill colour")
             define.connect('activate', lambda *a: self.start_fill_color_pick())
@@ -226,17 +245,22 @@ class DragManager(DragManagerBase):
             pointer = get_pointer(i)
             if pointer is not None:
                 self.idle_motion(pointer.x, pointer.y)
-        self.g.log(_("Split fill colour reset to Settings default"))
+        self.g.log(_("Fill colour reset to Settings default"))
 
     def apply_fill_color_at(self, x, y):
         rgb = self.sample_image_color(x, y)
         if rgb is None:
             return False
-        self.split_fill_color_override = format_hex_color(*rgb)
+        color = format_hex_color(*rgb)
+        self.split_fill_color_override = color
+        # Persist for the next image and across sessions.
+        self.g.settings["split_fill_color"] = color
+        save_settings(self.g.settings)
         self.picking_fill_color = False
-        self.g.log(_("Split fill colour for this image: %s")
-                   % self.split_fill_color_override)
-        if hasattr(self.g, 'preview_split_fill_color'):
+        self.g.log(_("Fill colour: %s") % color)
+        if hasattr(self.g, '_sync_split_fill_color_button'):
+            self.g._sync_split_fill_color_button()
+        elif hasattr(self.g, 'preview_split_fill_color'):
             self.g.preview_split_fill_color(rgb)
         i = self.g['image1']
         if i:
@@ -266,10 +290,14 @@ class DragManager(DragManagerBase):
         DRAG_B: gdk.Cursor(gdk.CursorType.BOTTOM_SIDE),
         DRAG_C: gdk.Cursor(gdk.CursorType.FLEUR),
         DRAG_SPLIT: gdk.Cursor(gdk.CursorType.SB_H_DOUBLE_ARROW),
-        DRAG_DESKEW: gdk.Cursor(gdk.CursorType.HAND1)}
+        DRAG_DESKEW: gdk.Cursor(gdk.CursorType.HAND1),
+        DRAG_CROP_SHAPE: gdk.Cursor(gdk.CursorType.HAND1)}
 
     SPLIT_LINE_TOOLTIP = (
         "Move it horizontally (← / →), or click to create a vertex.")
+    CROP_FRAME_TOOLTIP = (
+        "Click an edge to add a middle point; drag handles to shape a "
+        "trapezoid (Shift+drag a corner). Outside the polygon is filled.")
 
     def idle_motion(self, x, y):
         i = self.g['image1']
@@ -288,10 +316,15 @@ class DragManager(DragManagerBase):
             if rgb is not None and hasattr(self.g, 'preview_split_fill_color'):
                 self.g.preview_split_fill_color(rgb)
         hover = self.update_split_hover(x, y)
+        shape_hover = self.update_crop_shape_hover(x, y)
         tip_widget = box or i
         if tip_widget is not None:
-            if hover and self.split_mode and not self.picking_fill_color:
+            if self.picking_fill_color:
+                tip_widget.set_tooltip_text(None)
+            elif hover and self.split_mode:
                 tip_widget.set_tooltip_text(self.SPLIT_LINE_TOOLTIP)
+            elif shape_hover:
+                tip_widget.set_tooltip_text(self.CROP_FRAME_TOOLTIP)
             else:
                 tip_widget.set_tooltip_text(None)
         if self.busy:
@@ -305,10 +338,15 @@ class DragManager(DragManagerBase):
             win.set_cursor(cursor)
 
     def leave(self, w, event):
+        need_render = False
         if self.split_hover:
             self.split_hover = False
-            if self.image is not None:
-                self.render()
+            need_render = True
+        if self.crop_shape_hover:
+            self.crop_shape_hover = False
+            need_render = True
+        if need_render and self.image is not None:
+            self.render()
         box = self.g['eventbox1']
         if box is not None:
             box.set_tooltip_text(None)
@@ -328,6 +366,15 @@ class DragManager(DragManagerBase):
 
     def split_reset(self):
         DragManagerBase.split_reset(self)
+        self.g.update_split_fill_bar()
+
+    def crop_shape_create_vertex_at(self, x, y):
+        ok = DragManagerBase.crop_shape_create_vertex_at(self, x, y)
+        self.g.update_split_fill_bar()
+        return ok
+
+    def crop_shape_reset(self):
+        DragManagerBase.crop_shape_reset(self)
         self.g.update_split_fill_bar()
 
     def done(self, *args):
@@ -832,10 +879,10 @@ class App:
         self.split_fill_check.connect(
             "toggled", self.on_split_fill_check_toggled)
 
-        self.split_fill_color_label = gtk.Label(label=_("Split fill color:"))
+        self.split_fill_color_label = gtk.Label(label=_("Fill color:"))
         self.split_fill_color_label.set_xalign(0)
         self.split_fill_color_btn = gtk.ColorButton()
-        self.split_fill_color_btn.set_title(_("Split fill color"))
+        self.split_fill_color_btn.set_title(_("Fill color"))
         self.split_fill_color_btn.connect(
             "color-set", self.on_split_fill_color_set)
         self._sync_split_fill_color_button()
@@ -1845,6 +1892,8 @@ class App:
             tooltip.set_text(_("%s — saving crop/split…") % os.path.basename(path_name))
         elif idx in getattr(self, '_deskew_progress', set()):
             tooltip.set_text(_("%s — deskewing…") % os.path.basename(path_name))
+        elif idx in getattr(self, '_rotate_progress', set()):
+            tooltip.set_text(_("%s — rotating…") % os.path.basename(path_name))
         else:
             status = crop_output_status(path_name, bool(self.crop_subdir))
             tooltip.set_text(self._status_tooltip(path_name, status))
@@ -2089,9 +2138,7 @@ class App:
                 idx_list = [current]
             else:
                 return
-            paths = [self.names[i] for i in idx_list]
-            self._start_batch_rotate(
-                paths, direction, current in idx_list, len(paths))
+            self._start_batch_rotate(idx_list, direction, current in idx_list)
             return
 
         n = len(indices)
@@ -2118,21 +2165,24 @@ class App:
         if response != gtk.ResponseType.YES:
             return
 
-        paths = [self.names[i] for i in indices]
-        self._start_batch_rotate(paths, direction, current in indices, n)
+        self._start_batch_rotate(indices, direction, current in indices)
 
-    def _start_batch_rotate(self, paths, direction, reload_current, n):
-        """Overwrite originals on disk; progress only in the bottom bar (no list pies)."""
+    def _start_batch_rotate(self, indices, direction, reload_current):
+        """Overwrite originals on disk; show per-row pies in the Files list."""
+        items = [
+            (i, self.names[i]) for i in indices if 0 <= i < len(self.names)]
+        n = len(items)
+        if n < 1:
+            return
+
         self._batch_busy = True
-        # Never show Files-list progress pies during rotate.
-        if getattr(self, '_crop_pies', None):
-            for path in paths:
-                try:
-                    idx = self.names.index(path)
-                except ValueError:
-                    continue
-                self._crop_pies.pop(idx, None)
-                self._file_list_row_changed(idx)
+        if not getattr(self, '_crop_pies', None):
+            self._crop_pies = {}
+        self._rotate_progress = {i for i, _ in items}
+        for idx, _path in items:
+            self._crop_pies[idx] = self._progress_pie_pixbuf(0.05)
+            self._file_list_row_changed(idx)
+
         bar = getattr(self, 'batch_progress', None)
         if bar is not None:
             bar.set_fraction(0.0)
@@ -2142,46 +2192,64 @@ class App:
 
         def worker():
             errors = []
-            for i, path in enumerate(paths):
+            for i, (idx, path) in enumerate(items):
+                GLib.idle_add(self._on_batch_rotate_item_start, idx)
                 err = rotate_image_file(path, direction)
                 if err:
                     errors.append("%s: %s" % (os.path.basename(path), err))
                 done = i + 1
                 GLib.idle_add(
-                    self._on_batch_rotate_progress, done, n, path)
+                    self._on_batch_rotate_item_done, idx, path, err, done, n)
             GLib.idle_add(
-                self._on_batch_rotate_done, errors, n, reload_current, paths)
+                self._on_batch_rotate_done, errors, n, reload_current)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_batch_rotate_progress(self, done, n, path):
-        name = os.path.basename(path) if path else ""
-        # Drop any stale in-memory edit so reload reads the rotated original.
+    def _on_batch_rotate_item_start(self, idx):
+        """Mark this Files row as the one currently rotating."""
+        if not getattr(self, '_crop_pies', None):
+            self._crop_pies = {}
+        self._crop_pies[idx] = self._progress_pie_pixbuf(0.4)
+        self._file_list_row_changed(idx)
+        return False
+
+    def _on_batch_rotate_item_done(self, idx, path, err, done, n):
+        """Clear memory edit, fill the pie, then restore the normal status icon."""
         if path:
             self.clear_memory_edit(path)
-            try:
-                idx = self.names.index(path)
-            except ValueError:
-                idx = None
-            if idx is not None and getattr(self, '_crop_pies', None):
-                self._crop_pies.pop(idx, None)
-                self._file_list_row_changed(idx)
+
+        if not getattr(self, '_crop_pies', None):
+            self._crop_pies = {}
+        self._crop_pies[idx] = self._progress_pie_pixbuf(1.0)
+        self._file_list_row_changed(idx)
+
+        self._crop_pies.pop(idx, None)
+        prog = getattr(self, '_rotate_progress', None)
+        if prog is not None:
+            prog.discard(idx)
+        self.refresh_file_list_indices([idx])
+
         bar = getattr(self, 'batch_progress', None)
         if bar is not None:
             bar.set_fraction(done / float(max(n, 1)))
-            bar.set_text(_("Rotating %d/%d: %s") % (done, n, name))
+            bar.set_text(
+                _("Rotating %d/%d: %s") % (done, n, os.path.basename(path)))
         self.log(_("Rotating %d/%d…") % (done, n))
         return False
 
-    def _on_batch_rotate_done(self, errors, n, reload_current, paths=None):
+    def _on_batch_rotate_done(self, errors, n, reload_current):
         self._batch_busy = False
+        for idx in list(getattr(self, '_rotate_progress', set()) or []):
+            if getattr(self, '_crop_pies', None):
+                self._crop_pies.pop(idx, None)
+            self.refresh_file_list_indices([idx])
+        self._rotate_progress = set()
+
         bar = getattr(self, 'batch_progress', None)
         if bar is not None:
             bar.hide()
             bar.set_fraction(0.0)
             bar.set_text("")
-        for path in (paths or []):
-            self.clear_memory_edit(path)
         if errors:
             self.show_error(
                 _("Some rotations failed:\n%s") % "\n".join(errors[:12]),
@@ -2394,7 +2462,7 @@ class App:
                 self.on_split_fill_color_set)
 
     def update_split_fill_bar(self):
-        """Show fill options left of details when split has intermediate vertices."""
+        """Show fill options when split or crop-frame needs fill (non-rect)."""
         bar = getattr(self, 'split_fill_bar', None)
         if bar is None:
             return
@@ -2405,11 +2473,13 @@ class App:
                 details_row.hide()
             return
         drag = self.drag
-        show = (
-            drag.image is not None
-            and bool(drag.split_mode)
+        split_needs = (
+            bool(drag.split_mode)
             and len(getattr(drag, 'split_points', ()) or ()) > 2
         )
+        shape_needs = bool(
+            getattr(drag, 'crop_shape_is_nonrect', lambda: False)())
+        show = drag.image is not None and (split_needs or shape_needs)
         details_row = getattr(self, 'details_row', None)
         table = self['table1']
         if show:
@@ -3010,11 +3080,17 @@ class App:
         xs = [clamp(float(x), 0.0, 1.0) * width for x, _y in split_points]
         return max(xs) - min(xs) <= 1.0
 
-    def resolve_split_fill(self, do_split, split_points, corners):
+    def resolve_split_fill(self, do_split, split_points, corners,
+                           crop_shape_points=None):
         """Return (split_fill, split_fill_color) for a CropRequest."""
         color = getattr(self.drag, 'split_fill_color_override', None) or self.settings.get(
             "split_fill_color", DEFAULT_SETTINGS["split_fill_color"])
-        if not do_split or self.split_is_vertical(split_points, corners):
+        needs_fill = False
+        if crop_shape_points and not crop_shape_is_rectangular(crop_shape_points):
+            needs_fill = True
+        if do_split and not self.split_is_vertical(split_points, corners):
+            needs_fill = True
+        if not needs_fill:
             return True, color
         return bool(self.settings.get("split_fill_missing", True)), color
 
@@ -3250,10 +3326,13 @@ class App:
                     continue # user hit "cancel" on save dialog
                 split_points = tuple(
                     (float(x), float(y)) for x, y in drag.split_points)
+                crop_shape_points = tuple(
+                    (float(x), float(y)) for x, y in drag.crop_shape_points)
                 corners = drag.get_corners()
                 do_split = bool(drag.split_mode)
                 fill_choice = self.resolve_split_fill(
-                    do_split, split_points, corners)
+                    do_split, split_points, corners,
+                    crop_shape_points=crop_shape_points)
                 split_fill, split_fill_color = fill_choice
                 try:
                     needed = estimate_save_bytes(
@@ -3279,6 +3358,7 @@ class App:
                         split_fill=split_fill,
                         split_fill_color=split_fill_color,
                         save_from_memory=bool(self.memory_image_dirty),
+                        crop_shape_points=crop_shape_points,
                     ),
                     idx,
                 )
