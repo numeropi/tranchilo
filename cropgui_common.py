@@ -1114,6 +1114,8 @@ class DragManagerBase(object):
         self._crop_baseline = None
         self._crop_reset_depth = 0
         self._crop_reset_applied = None
+        # Last split polyline carried into the next image (crop-relative).
+        self._saved_split = None
         self.split_mode = False
         self.split_points = [list(p) for p in DEFAULT_SPLIT_POINTS]
         self.split_customized = False
@@ -1322,6 +1324,7 @@ class DragManagerBase(object):
             self.push_history()
         self.split_points = [
             [xf + delta, yf] for xf, yf in self.split_points]
+        self._clamp_split_to_crop_shape()
         self._mark_split_customized()
         self.render()
         return True
@@ -1428,6 +1431,7 @@ class DragManagerBase(object):
         self.push_history()
         self.crop_shape_points.insert(seg_i + 1, [xf, yf])
         self._mark_crop_shape_customized()
+        self._clamp_split_to_crop_shape()
         self.render()
         return True
 
@@ -1446,7 +1450,13 @@ class DragManagerBase(object):
 
         Only pushes when the rectangle differs from the newest saved one.
         The tip of the stack is also used to carry the crop into the next image.
+        Also remembers the split polyline (crop-relative) for the next image.
         """
+        if self.split_points and len(self.split_points) >= 2:
+            self._saved_split = (
+                [list(p) for p in self.split_points],
+                bool(self.split_customized),
+            )
         corners = self._current_crop_corners()
         if corners is None:
             return False
@@ -1467,6 +1477,25 @@ class DragManagerBase(object):
         self.prev_right = right
         self.prev_bottom = bottom
         self._history_notify()
+        return True
+
+    def _restore_saved_split(self):
+        """Apply the split remembered for the next image (after crop restore)."""
+        saved = getattr(self, '_saved_split', None)
+        if not saved:
+            return False
+        pts, customized = saved
+        if not pts or len(pts) < 2:
+            return False
+        self.split_points = [
+            [clamp(float(x), 0.0, 1.0), clamp(float(y), 0.0, 1.0)]
+            for x, y in pts
+        ]
+        if len(self.split_points) < 2:
+            self._reset_split_points()
+            return False
+        self.split_customized = bool(customized)
+        self._clamp_split_to_crop_shape()
         return True
 
     def set_crop_baseline(self):
@@ -1501,12 +1530,17 @@ class DragManagerBase(object):
         """Apply the newest saved crop, clamped to this image size."""
         stack = getattr(self, '_saved_crop_stack', None) or []
         if not stack:
+            # Still carry split even when there is no prior crop rectangle.
+            self._restore_saved_split()
             return False
         if not self._apply_crop_corners(stack[-1]):
+            self._restore_saved_split()
             return False
         # Carried tip counts as depth 1 so the first Reset goes older.
         self._crop_reset_depth = 1
         self._crop_reset_applied = self._current_crop_corners()
+        # Re-apply crop-relative split after set_crop (set_image had reset it).
+        self._restore_saved_split()
         return True
 
     def _crop_stack_depth(self):
@@ -1579,13 +1613,13 @@ class DragManagerBase(object):
         else:
             self._orig_image = image.copy()
             self._rotation = 1
-            # New image: centered split + rectangular crop frame.
-            # Fill colour override is kept for the next image.
-            self._reset_split_points()
-            self._reset_crop_shape_points()
-            self.picking_fill_color = False
+            # New image: start from defaults; restore_prev_crop() re-applies the
+            # remembered split. Keep current split/shape on zoom/deskew rebuilds.
             if not keep_history:
+                self._reset_split_points()
+                self._reset_crop_shape_points()
                 self.clear_history()
+            self.picking_fill_color = False
             self.image_or_rotation_changed()
 
     def apply_rotation(self, image):
@@ -1759,14 +1793,65 @@ class DragManagerBase(object):
                  clamp((ay - self.top) / new_h, 0.0, 1.0)]
                 for ax, ay in abs_shape
             ]
+        # Whatever the AABB/shape did, keep the split inside the frame.
+        self._clamp_split_to_crop_shape()
         self.render()
 
-    def _pin_split_endpoints(self):
-        """Keep the first/last split vertices on the top/bottom crop edges."""
+    def _crop_shape_y_bounds_at(self, xf):
+        """Return (y_top, y_bottom) of the crop-frame polygon at crop-relative x.
+
+        Used so the split line stays inside the frame and spans its height at
+        that x (rectangle → 0..1; trapezoid → the local top/bottom edges).
+        """
+        xf = clamp(float(xf), 0.0, 1.0)
+        pts = self.crop_shape_points or list(DEFAULT_CROP_SHAPE)
+        if len(pts) < 2:
+            return 0.0, 1.0
+        ys = []
+        n = len(pts)
+        for i in range(n):
+            x0, y0 = float(pts[i][0]), float(pts[i][1])
+            x1, y1 = float(pts[(i + 1) % n][0]), float(pts[(i + 1) % n][1])
+            if abs(x1 - x0) < 1e-12:
+                if abs(x0 - xf) <= 1e-9:
+                    ys.append(y0)
+                    ys.append(y1)
+                continue
+            lo, hi = (x0, x1) if x0 <= x1 else (x1, x0)
+            if xf < lo - 1e-12 or xf > hi + 1e-12:
+                continue
+            t = (xf - x0) / (x1 - x0)
+            ys.append(y0 + t * (y1 - y0))
+        if not ys:
+            return 0.0, 1.0
+        y_lo = clamp(min(ys), 0.0, 1.0)
+        y_hi = clamp(max(ys), 0.0, 1.0)
+        if y_hi < y_lo:
+            y_lo, y_hi = y_hi, y_lo
+        if y_hi - y_lo < 1e-9:
+            # Degenerate slice: fall back to full frame height.
+            return 0.0, 1.0
+        return y_lo, y_hi
+
+    def _clamp_split_to_crop_shape(self):
+        """Keep every split vertex inside the crop frame; pin ends to its height."""
         if len(self.split_points) < 2:
             return
-        self.split_points[0][1] = 0.0
-        self.split_points[-1][1] = 1.0
+        n = len(self.split_points)
+        for i, (xf, yf) in enumerate(self.split_points):
+            xf = clamp(float(xf), 0.0, 1.0)
+            y_lo, y_hi = self._crop_shape_y_bounds_at(xf)
+            if i == 0:
+                yf = y_lo
+            elif i == n - 1:
+                yf = y_hi
+            else:
+                yf = clamp(float(yf), y_lo, y_hi)
+            self.split_points[i] = [xf, yf]
+
+    def _pin_split_endpoints(self):
+        """Keep the first/last split vertices on the frame top/bottom at their x."""
+        self._clamp_split_to_crop_shape()
 
     def get_image(self):
         return self._image
@@ -1952,15 +2037,29 @@ class DragManagerBase(object):
             self.render()
 
     def _split_screen_points(self):
-        """Return split vertices in display coordinates, top to bottom."""
+        """Return split vertices in display coordinates, top to bottom.
+
+        Endpoints follow the crop-frame top/bottom at each x so the line
+        never leaves the marco (including trapezoid frames).
+        """
         t, l, r, b = self.get_screencorners()
         w = max(r - l, 1)
         h = max(b - t, 1)
-        return [
-            (l + int(round(w * clamp(xf, 0.0, 1.0))),
-             t + int(round(h * clamp(yf, 0.0, 1.0))))
-            for xf, yf in self.split_points
-        ]
+        n = len(self.split_points)
+        out = []
+        for i, (xf, yf) in enumerate(self.split_points):
+            xf = clamp(float(xf), 0.0, 1.0)
+            y_lo, y_hi = self._crop_shape_y_bounds_at(xf)
+            if i == 0:
+                yf = y_lo
+            elif i == n - 1:
+                yf = y_hi
+            else:
+                yf = clamp(float(yf), y_lo, y_hi)
+            out.append(
+                (l + int(round(w * xf)),
+                 t + int(round(h * yf))))
+        return out
 
     def _crop_shape_screen_points(self):
         """Return crop-frame polygon vertices in display coordinates."""
@@ -2178,19 +2277,8 @@ class DragManagerBase(object):
         shape_hit = self._hit_crop_shape(x, y)
         if shape_hit is not None:
             n = len(self.crop_shape_points)
-            # Default rectangle corners still resize the AABB (classic crop).
-            # Shift+drag a corner, or any drag once customized / on a middle
-            # point, edits the trapezoid polygon instead.
-            if (shape_hit[0] == 'vertex'
-                    and not fixed
-                    and not self.crop_shape_customized
-                    and crop_shape_is_rectangular(self.crop_shape_points)):
-                self.state = self._classify_resize_only(x, y)
-                if self.state in (DRAG_TL, DRAG_TR, DRAG_BL, DRAG_BR):
-                    self.fixed_ratio = False
-                else:
-                    self.fixed_ratio = False
-                return
+            # Vertex handles always edit the frame polygon (move up/down/sideways
+            # for trapezoids). AABB resize is via edge-drag away from handles.
             if shape_hit[0] == 'vertex':
                 self.crop_shape_drag_index = shape_hit[1]
                 self.crop_shape_x0 = self.crop_shape_points[
@@ -2273,6 +2361,8 @@ class DragManagerBase(object):
                     self.crop_shape_points[idx] = [new_x, new_y]
                     if self.crop_shape_moved:
                         self._mark_crop_shape_customized()
+                    # Split must follow the new frame height at each x.
+                    self._clamp_split_to_crop_shape()
                 self.render()
                 return
 
@@ -2296,17 +2386,20 @@ class DragManagerBase(object):
                 delta_x = clamp(delta_x, -min(xs), 1.0 - max(xs))
                 self.split_points = [
                     [xf + delta_x, yf] for xf, yf in self.split_points0]
+                self._clamp_split_to_crop_shape()
                 self._mark_split_customized()
             elif self.split_drag_index is not None:
                 idx = self.split_drag_index
                 new_x = clamp(self.split_x0 + delta_x, 0.0, 1.0)
-                # Top and bottom endpoints stay on the crop edge (horizontal only).
+                y_lo, y_hi = self._crop_shape_y_bounds_at(new_x)
+                # Endpoints stay on the frame top/bottom at this x; middle
+                # vertices move freely but never leave the frame height.
                 if idx == 0:
-                    new_y = 0.0
+                    new_y = y_lo
                 elif idx == len(self.split_points) - 1:
-                    new_y = 1.0
+                    new_y = y_hi
                 else:
-                    new_y = clamp(self.split_y0 + delta_y, 0.0, 1.0)
+                    new_y = clamp(self.split_y0 + delta_y, y_lo, y_hi)
                 self.split_points[idx] = [new_x, new_y]
                 if self.split_moved:
                     self._mark_split_customized()
@@ -2385,6 +2478,7 @@ class DragManagerBase(object):
             idx, xf, yf = self.crop_shape_edge_insert
             self.crop_shape_points.insert(idx, [xf, yf])
             self._mark_crop_shape_customized()
+            self._clamp_split_to_crop_shape()
         self.split_drag_all = False
         self.split_points0 = None
         self.split_edge_insert = None

@@ -296,8 +296,8 @@ class DragManager(DragManagerBase):
     SPLIT_LINE_TOOLTIP = (
         "Move it horizontally (← / →), or click to create a vertex.")
     CROP_FRAME_TOOLTIP = (
-        "Click an edge to add a middle point; drag handles to shape a "
-        "trapezoid (Shift+drag a corner). Outside the polygon is filled.")
+        "Drag handles up/down/sideways to shape the frame; click an edge "
+        "to add a middle point. Split stays inside the frame height.")
 
     def idle_motion(self, x, y):
         i = self.g['image1']
