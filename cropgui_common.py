@@ -1853,6 +1853,123 @@ class DragManagerBase(object):
         """Keep the first/last split vertices on the frame top/bottom at their x."""
         self._clamp_split_to_crop_shape()
 
+    def _screen_to_image_xy(self, x, y):
+        """Map display (screen) coords to full-image pixel coords."""
+        s = float(self.scale)
+        return (float(x) * s, float(y) * s)
+
+    def _expand_or_move_aabb_for_point(self, abs_x, abs_y, x0_frac, y0_frac):
+        """Grow/move the crop AABB so it includes (abs_x, abs_y).
+
+        Vertices that started on an AABB edge drag that edge with them
+        (so pulling the top/bottom horizontal of the marco expands or
+        shrinks the frame). Returns True if the AABB changed.
+        """
+        abs_x = clamp(float(abs_x), 0.0, float(self.w))
+        abs_y = clamp(float(abs_y), 0.0, float(self.h))
+        new_t = float(self.top)
+        new_l = float(self.left)
+        new_r = float(self.right)
+        new_b = float(self.bottom)
+        # Pull the edge we started on, or expand past any edge.
+        if y0_frac <= 1e-6 or abs_y < new_t:
+            new_t = abs_y
+        if y0_frac >= 1.0 - 1e-6 or abs_y > new_b:
+            new_b = abs_y
+        if x0_frac <= 1e-6 or abs_x < new_l:
+            new_l = abs_x
+        if x0_frac >= 1.0 - 1e-6 or abs_x > new_r:
+            new_r = abs_x
+        # Keep a usable rectangle inside the image.
+        min_w = max(int(self.round_x or 1), 1)
+        min_h = max(int(self.round_y or 1), 1)
+        if new_b < new_t + min_h:
+            if y0_frac <= 1e-6:
+                new_t = max(0.0, new_b - min_h)
+            else:
+                new_b = min(float(self.h), new_t + min_h)
+        if new_r < new_l + min_w:
+            if x0_frac <= 1e-6:
+                new_l = max(0.0, new_r - min_w)
+            else:
+                new_r = min(float(self.w), new_l + min_w)
+        new_t = clamp(new_t, 0.0, float(self.h))
+        new_b = clamp(new_b, 0.0, float(self.h))
+        new_l = clamp(new_l, 0.0, float(self.w))
+        new_r = clamp(new_r, 0.0, float(self.w))
+        if (int(round(new_t)) == self.top and int(round(new_l)) == self.left
+                and int(round(new_r)) == self.right
+                and int(round(new_b)) == self.bottom):
+            return False
+        self.set_crop(new_t, new_l, new_r, new_b)
+        return True
+
+    def _place_shape_vertex_at_image(self, idx, abs_x, abs_y, x0_frac, y0_frac):
+        """Move crop-frame vertex idx to image coords, expanding the marco if needed."""
+        abs_x = clamp(float(abs_x), 0.0, float(self.w))
+        abs_y = clamp(float(abs_y), 0.0, float(self.h))
+        outside = (
+            abs_x < self.left or abs_x > self.right
+            or abs_y < self.top or abs_y > self.bottom)
+        on_edge = (
+            x0_frac <= 1e-6 or x0_frac >= 1.0 - 1e-6
+            or y0_frac <= 1e-6 or y0_frac >= 1.0 - 1e-6)
+        # Default rectangle handles: just resize the AABB (unit square stays).
+        if (not self.crop_shape_customized and on_edge
+                and len(self.crop_shape_points) == 4
+                and crop_shape_is_rectangular(self.crop_shape_points)):
+            self._expand_or_move_aabb_for_point(abs_x, abs_y, x0_frac, y0_frac)
+            self._clamp_split_to_crop_shape()
+            return
+        if outside or on_edge:
+            self._expand_or_move_aabb_for_point(abs_x, abs_y, x0_frac, y0_frac)
+        w = float(max(self.right - self.left, 1))
+        h = float(max(self.bottom - self.top, 1))
+        self.crop_shape_points[idx] = [
+            clamp((abs_x - self.left) / w, 0.0, 1.0),
+            clamp((abs_y - self.top) / h, 0.0, 1.0),
+        ]
+        if not crop_shape_is_rectangular(self.crop_shape_points):
+            self._mark_crop_shape_customized()
+        self._clamp_split_to_crop_shape()
+
+    def _place_split_vertex_at_image(self, idx, abs_x, abs_y):
+        """Move a split vertex; expand the marco when dragged outside."""
+        abs_x = clamp(float(abs_x), 0.0, float(self.w))
+        abs_y = clamp(float(abs_y), 0.0, float(self.h))
+        n = len(self.split_points)
+        # Only grow the frame when the pointer leaves it (sideways drag of an
+        # endpoint must not nudge the top/bottom edge).
+        if abs_y < self.top:
+            if self.split_customized or len(self.split_points) > 2:
+                self._mark_split_customized()
+            self._expand_or_move_aabb_for_point(abs_x, abs_y, 0.5, 0.0)
+        elif abs_y > self.bottom:
+            if self.split_customized or len(self.split_points) > 2:
+                self._mark_split_customized()
+            self._expand_or_move_aabb_for_point(abs_x, abs_y, 0.5, 1.0)
+        elif abs_x < self.left:
+            if self.split_customized or len(self.split_points) > 2:
+                self._mark_split_customized()
+            self._expand_or_move_aabb_for_point(
+                abs_x, clamp(abs_y, self.top, self.bottom), 0.0, 0.5)
+        elif abs_x > self.right:
+            if self.split_customized or len(self.split_points) > 2:
+                self._mark_split_customized()
+            self._expand_or_move_aabb_for_point(
+                abs_x, clamp(abs_y, self.top, self.bottom), 1.0, 0.5)
+        w = float(max(self.right - self.left, 1))
+        h = float(max(self.bottom - self.top, 1))
+        new_x = clamp((abs_x - self.left) / w, 0.0, 1.0)
+        y_lo, y_hi = self._crop_shape_y_bounds_at(new_x)
+        if idx == 0:
+            new_y = y_lo
+        elif idx == n - 1:
+            new_y = y_hi
+        else:
+            new_y = clamp((abs_y - self.top) / h, y_lo, y_hi)
+        self.split_points[idx] = [new_x, new_y]
+
     def get_image(self):
         return self._image
     image = property(get_image, set_image, None,
@@ -2332,9 +2449,6 @@ class DragManagerBase(object):
             return
 
         if self.state == DRAG_CROP_SHAPE:
-            t, l, r, b = self.get_corners()
-            width = float(max(r - l, 1))
-            height = float(max(b - t, 1))
             screen_dx = x - self.x0
             screen_dy = y - self.y0
             if (abs(screen_dx) > self._split_click_slop
@@ -2350,57 +2464,65 @@ class DragManagerBase(object):
                 self.fixed_ratio = False
                 # Fall through to normal crop resize below.
             else:
-                dx = screen_dx * float(self.scale)
-                dy = screen_dy * float(self.scale)
-                delta_x = dx / width
-                delta_y = dy / height
                 if self.crop_shape_drag_index is not None:
                     idx = self.crop_shape_drag_index
-                    new_x = clamp(self.crop_shape_x0 + delta_x, 0.0, 1.0)
-                    new_y = clamp(self.crop_shape_y0 + delta_y, 0.0, 1.0)
-                    self.crop_shape_points[idx] = [new_x, new_y]
-                    if self.crop_shape_moved:
-                        self._mark_crop_shape_customized()
-                    # Split must follow the new frame height at each x.
-                    self._clamp_split_to_crop_shape()
+                    abs_x, abs_y = self._screen_to_image_xy(x, y)
+                    # Pulling a handle past/on the marco grows or moves the
+                    # AABB; top/bottom handles resize the frame height.
+                    self._place_shape_vertex_at_image(
+                        idx, abs_x, abs_y,
+                        self.crop_shape_x0, self.crop_shape_y0)
                 self.render()
                 return
 
         if self.state == DRAG_SPLIT:
             t, l, r, b = self.get_corners()
             width = float(max(r - l, 1))
-            height = float(max(b - t, 1))
             screen_dx = x - self.x0
             screen_dy = y - self.y0
             if (abs(screen_dx) > self._split_click_slop
                     or abs(screen_dy) > self._split_click_slop):
                 self.split_moved = True
             dx = screen_dx * float(self.scale)
-            dy = screen_dy * float(self.scale)
             delta_x = dx / width
-            delta_y = dy / height
             if self.split_drag_all and self.split_points0 is not None:
                 if not self.split_moved:
                     return
-                xs = [p[0] for p in self.split_points0]
-                delta_x = clamp(delta_x, -min(xs), 1.0 - max(xs))
-                self.split_points = [
-                    [xf + delta_x, yf] for xf, yf in self.split_points0]
+                # Horizontal drag of the whole cut; expand left/right if needed.
+                abs_x, _abs_y = self._screen_to_image_xy(x, y)
+                if abs_x < self.left or abs_x > self.right:
+                    if self.split_customized or len(self.split_points0) > 2:
+                        self._mark_split_customized()
+                    self._expand_or_move_aabb_for_point(
+                        abs_x, (self.top + self.bottom) * 0.5,
+                        0.0 if abs_x < self.left else 1.0, 0.5)
+                width = float(max(self.right - self.left, 1))
+                abs_xs0 = [
+                    self.l0 + p[0] * (self.r0 - self.l0)
+                    for p in self.split_points0]
+                abs_x0 = sum(abs_xs0) / float(len(abs_xs0))
+                shift = clamp(abs_x, 0.0, float(self.w)) - abs_x0
+                new_pts = []
+                for xf, yf in self.split_points0:
+                    ax = self.l0 + float(xf) * (self.r0 - self.l0) + shift
+                    nx = clamp((ax - self.left) / width, 0.0, 1.0)
+                    y_lo, y_hi = self._crop_shape_y_bounds_at(nx)
+                    old_lo, old_hi = 0.0, 1.0
+                    if self.crop_shape_is_nonrect():
+                        old_lo, old_hi = self._crop_shape_y_bounds_at(xf)
+                    if old_hi > old_lo + 1e-12:
+                        ty = (float(yf) - old_lo) / (old_hi - old_lo)
+                    else:
+                        ty = float(yf)
+                    ny = y_lo + clamp(ty, 0.0, 1.0) * (y_hi - y_lo)
+                    new_pts.append([nx, ny])
+                self.split_points = new_pts
                 self._clamp_split_to_crop_shape()
                 self._mark_split_customized()
             elif self.split_drag_index is not None:
                 idx = self.split_drag_index
-                new_x = clamp(self.split_x0 + delta_x, 0.0, 1.0)
-                y_lo, y_hi = self._crop_shape_y_bounds_at(new_x)
-                # Endpoints stay on the frame top/bottom at this x; middle
-                # vertices move freely but never leave the frame height.
-                if idx == 0:
-                    new_y = y_lo
-                elif idx == len(self.split_points) - 1:
-                    new_y = y_hi
-                else:
-                    new_y = clamp(self.split_y0 + delta_y, y_lo, y_hi)
-                self.split_points[idx] = [new_x, new_y]
+                abs_x, abs_y = self._screen_to_image_xy(x, y)
+                self._place_split_vertex_at_image(idx, abs_x, abs_y)
                 if self.split_moved:
                     self._mark_split_customized()
             self.render()
