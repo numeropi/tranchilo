@@ -786,8 +786,9 @@ class App:
         self.memory_image_dirty = False
         # Per-file deskew (and similar) kept until Crop: abspath -> PIL Image.
         self.memory_edits = {}
-        # Files dismissed with Next/Esc without cropping (shown red/bold in list).
+        # Files dismissed with Next/Esc/jump without cropping (shown red/bold).
         self.skipped_paths = set()
+        self._last_cropped_idx = -1
         self.update_recents_menu()
         self['window1'].set_title(_("Tranchilo"))
         self.apply_app_icon()
@@ -1684,16 +1685,52 @@ class App:
             cell.set_property('icon-name', model[it][0] or None)
 
     def _file_list_name_cell_data(self, col, cell, model, it, *a):
-        """Render basename; skipped (no-crop) files are bold red."""
+        """Render basename; uncropped gaps before later crops are bold red."""
         idx = model[it][2]
-        cell.set_property('text', model[it][1])
+        name = model[it][1] or ""
         path = self.names[idx] if 0 <= idx < len(self.names) else None
-        skipped = bool(path and self.is_skipped(path))
-        cell.set_property(
-            'weight', Pango.Weight.BOLD if skipped else Pango.Weight.NORMAL)
-        cell.set_property('foreground-set', skipped)
-        if skipped:
-            cell.set_property('foreground', '#cc0000')
+        highlight = bool(path and self.is_skipped_gap(path, idx))
+        # Markup survives dark themes better than CellRendererText.foreground.
+        esc = GLib.markup_escape_text(name)
+        if highlight:
+            cell.set_property(
+                'markup',
+                '<span foreground="#ff4444"><b>%s</b></span>' % esc)
+        else:
+            cell.set_property('markup', esc)
+
+    def _refresh_last_cropped_index(self):
+        """Cache the highest Files index that already has crop/split output."""
+        last = -1
+        crop_subdir = bool(self.crop_subdir)
+        for i, path in enumerate(getattr(self, 'names', []) or []):
+            if crop_output_status(path, crop_subdir) in ("crop", "split"):
+                last = i
+        self._last_cropped_idx = last
+        return last
+
+    def is_skipped_gap(self, path, idx=None):
+        """True when this file has no crop/split but a later list item does.
+
+        Also true for session skips (Next/Esc/jump) until that file is cropped.
+        """
+        if not path:
+            return False
+        if idx is None:
+            try:
+                idx = self.names.index(path)
+            except ValueError:
+                return self.is_skipped(path)
+        if idx < 0 or idx >= len(self.names):
+            return False
+        if crop_output_status(path, bool(self.crop_subdir)) in ("crop", "split"):
+            return False
+        last = getattr(self, '_last_cropped_idx', None)
+        if last is None:
+            last = self._refresh_last_cropped_index()
+        if idx < last:
+            return True
+        return self.is_skipped(path)
 
     def is_skipped(self, path):
         key = self._memory_edit_key(path)
@@ -1724,6 +1761,13 @@ class App:
         key = self._memory_edit_key(path)
         if key:
             self.skipped_paths.discard(key)
+
+    def _redraw_file_list_names(self):
+        """Re-evaluate red/bold name styling after crop status changes."""
+        self._refresh_last_cropped_index()
+        tree = getattr(self, 'file_tree', None)
+        if tree is not None:
+            tree.queue_draw()
 
     def _progress_pie_pixbuf(self, fraction, size=16):
         """Draw a filled circular pie (0–1) for the Files list status column."""
@@ -1777,7 +1821,7 @@ class App:
             return _("%s — cropped output found") % base
         if self.get_memory_edit(path) is not None:
             return _("%s — deskewed in memory (Crop to save)") % base
-        if self.is_skipped(path):
+        if self.is_skipped_gap(path):
             return _("%s — skipped without crop") % base
         return base
 
@@ -1814,6 +1858,8 @@ class App:
             status = crop_output_status(path, crop_subdir)
             self.file_store[it][0] = self._status_icon_name(status, path)
             self.file_store[it][1] = os.path.basename(path)
+        # A new crop further down must turn earlier uncropped names red.
+        self._redraw_file_list_names()
         return False
 
     def rebuild_file_list(self, current_idx=None):
@@ -1843,6 +1889,7 @@ class App:
                         select_path, None, True, 0.5, 0.0)
         finally:
             self._file_list_updating = False
+        self._refresh_last_cropped_index()
         self.update_file_list_title()
 
     def update_file_list_title(self):
@@ -1913,10 +1960,11 @@ class App:
                 i = row[2]
                 if 0 <= i < len(self.names):
                     status = crop_output_status(self.names[i], crop_subdir)
-                    row[0] = self._status_icon_name(status)
+                    row[0] = self._status_icon_name(status, self.names[i])
                     row[1] = os.path.basename(self.names[i])
         finally:
             self._file_list_updating = False
+        self._redraw_file_list_names()
         return False  # for GLib.timeout_add one-shot
 
     def refresh_file_list(self, *_args):
@@ -3279,6 +3327,12 @@ class App:
                 if v == 3:             # previous image
                     break
                 if v == 7:             # jump to file from side list
+                    jump = self.pending_jump
+                    if (jump is not None and jump > idx
+                            and crop_output_status(
+                                image_name, bool(self.crop_subdir))
+                            not in ("crop", "split")):
+                        self.mark_skipped(image_name, idx)
                     break
                 if v == 4:             # open files (replace Files list)
                     new_files = self.choose_files()
