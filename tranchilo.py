@@ -2357,13 +2357,21 @@ class App:
                 'activate', lambda *_a, i=idx: self.show_cropped_image(i))
             menu.append(item_show)
             menu.append(gtk.SeparatorMenuItem())
-        item_reveal = gtk.MenuItem.new_with_label(_("See in file-explorer"))
-        item_delete = gtk.MenuItem.new_with_label(_("Move image to trash"))
+        item_reveal = gtk.MenuItem.new_with_label(
+            _("See original in file-explorer"))
         item_reveal.connect(
             'activate', lambda *_a, i=idx: self.reveal_file_in_explorer(i))
+        menu.append(item_reveal)
+        item_reveal_crop = gtk.MenuItem.new_with_label(
+            _("See cropped in file-explorer"))
+        item_reveal_crop.set_sensitive(bool(outputs))
+        item_reveal_crop.connect(
+            'activate',
+            lambda *_a, i=idx: self.reveal_cropped_in_explorer(i))
+        menu.append(item_reveal_crop)
+        item_delete = gtk.MenuItem.new_with_label(_("Move image to trash"))
         item_delete.connect(
             'activate', lambda *_a, i=idx: self.delete_file_from_disk(i))
-        menu.append(item_reveal)
         menu.append(item_delete)
         menu.show_all()
         menu.popup_at_pointer(event)
@@ -2388,10 +2396,9 @@ class App:
                          % (os.path.basename(path), detail))
                 return
 
-    def reveal_file_in_explorer(self, idx):
-        if idx < 0 or idx >= len(self.names):
-            return
-        path = os.path.abspath(self.names[idx])
+    def reveal_path_in_explorer(self, path):
+        """Select path in the file manager, or open its folder as fallback."""
+        path = os.path.abspath(path)
         if not os.path.exists(path):
             self.log(_("Not found: %s") % path)
             return
@@ -2416,6 +2423,45 @@ class App:
                 self['window1'], folder_uri, gdk.CURRENT_TIME)
         except Exception as detail:
             self.log(_("Could not open file explorer: %s") % detail)
+
+    def reveal_file_in_explorer(self, idx):
+        if idx < 0 or idx >= len(self.names):
+            return
+        self.reveal_path_in_explorer(self.names[idx])
+
+    def reveal_cropped_in_explorer(self, idx):
+        """Reveal crop/split output(s) for this file in the file manager."""
+        if idx < 0 or idx >= len(self.names):
+            return
+        outputs = existing_crop_outputs(
+            self.names[idx], bool(self.crop_subdir))
+        if not outputs:
+            self.log(_("No cropped image found for %s")
+                     % os.path.basename(self.names[idx]))
+            return
+        # Show all outputs when possible (e.g. split -A/-B).
+        uris = [
+            Gio.File.new_for_path(os.path.abspath(p)).get_uri()
+            for p in outputs if os.path.exists(p)
+        ]
+        if not uris:
+            self.log(_("No cropped image found for %s")
+                     % os.path.basename(self.names[idx]))
+            return
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            proxy = Gio.DBusProxy.new_sync(
+                bus, Gio.DBusProxyFlags.NONE, None,
+                'org.freedesktop.FileManager1',
+                '/org/freedesktop/FileManager1',
+                'org.freedesktop.FileManager1', None)
+            proxy.call_sync(
+                'ShowItems', GLib.Variant('(ass)', (uris, '')),
+                Gio.DBusCallFlags.NONE, -1, None)
+            return
+        except Exception:
+            pass
+        self.reveal_path_in_explorer(outputs[0])
 
     def delete_file_from_disk(self, idx):
         if idx < 0 or idx >= len(self.names):
