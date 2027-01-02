@@ -1,0 +1,80 @@
+# Keep this GitHub repository in sync with Codeberg.
+# Codeberg (https://codeberg.org/kapis/tranchilo) is the source of truth.
+# GitHub main = Codeberg main + this workflow file.
+name: Sync from Codeberg
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Fetch Codeberg and update GitHub
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "Missing MIRROR_TOKEN secret"
+            exit 1
+          fi
+
+          workflow=".github/workflows/sync-from-codeberg.yml"
+          keep="$(mktemp)"
+          cp "$workflow" "$keep"
+
+          git remote add codeberg https://codeberg.org/kapis/tranchilo.git
+          fetched=0
+          for i in 1 2 3 4 5 6; do
+            if git fetch codeberg --prune --tags --force; then
+              fetched=1
+              break
+            fi
+            echo "Codeberg fetch failed (attempt $i); retrying..."
+            sleep 20
+          done
+          if [ "$fetched" != 1 ]; then
+            echo "Could not fetch from Codeberg"
+            exit 1
+          fi
+
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          # Mirror every Codeberg branch except main. Main is rebuilt below so
+          # the GitHub-only sync workflow is preserved.
+          git for-each-ref --format='%(refname:strip=3)' refs/remotes/codeberg | while read -r branch; do
+            [ "$branch" = "HEAD" ] && continue
+            [ "$branch" = "main" ] && continue
+            git push "$remote" "+refs/remotes/codeberg/${branch}:refs/heads/${branch}"
+          done
+
+          git push "$remote" --tags --force
+
+          git ls-remote --heads "$remote" | awk '{print $2}' | sed 's#refs/heads/##' | while read -r branch; do
+            [ "$branch" = "main" ] && continue
+            if ! git rev-parse --verify --quiet "refs/remotes/codeberg/${branch}" >/dev/null; then
+              git push "$remote" --delete "$branch" || true
+            fi
+          done
+
+          git checkout -B main refs/remotes/codeberg/main
+          mkdir -p .github/workflows
+          cp "$keep" "$workflow"
+          git add "$workflow"
+          if ! git diff --cached --quiet; then
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -m "Keep GitHub mirror sync workflow."
+          fi
+          git push "$remote" main --force
